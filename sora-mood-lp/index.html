@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Open-Meteoの実データから太陽・雲・雨・雪・風をWebGL2とCanvas 2Dでリアルタイム演算する観測LP。">
+  <title>Sora Mood — 空の観測窓</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  >
+  <link rel="stylesheet" href="./style.css">
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+    defer
+  ></script>
+  <script src="./script.js" defer></script>
+</head>
+<body data-weather="cloudy" data-time="day" data-solar-phase="day">
+  <!-- 背景2層キャンバス（最背面固定：WebGL2 空・雲 / Canvas 2D 降水・光粒） -->
+  <canvas id="skyCanvas" class="bg-canvas bg-canvas--sky" aria-hidden="true"></canvas>
+  <canvas id="precipCanvas" class="bg-canvas bg-canvas--precip" aria-hidden="true"></canvas>
+
+  <div class="page-shell">
+    <!-- ヘッダー -->
+    <header class="site-header">
+      <div class="brand surface-pill">
+        <span class="brand-en">SORA MOOD</span>
+        <span class="brand-sep" aria-hidden="true">·</span>
+        <h1 class="brand-ja">空の観測窓</h1>
+      </div>
+      <div class="status-badge" id="status-badge" data-state="loading" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">観測中…</span>
+      </div>
+    </header>
+
+    <!-- 場所の指定コントロール -->
+    <section class="control-panel surface-card" aria-label="観測地点の指定">
+      <div class="preset-row">
+        <div class="preset-list" id="preset-list" role="group" aria-label="都市プリセット">
+          <!-- script.js からボタン要素を生成 -->
+        </div>
+        <button type="button" class="geo-button" id="geo-button">
+          <span class="geo-icon" aria-hidden="true">◎</span>
+          <span>現在地の空を見る</span>
+        </button>
+      </div>
+
+      <form class="coord-form" id="coord-form" novalidate aria-label="緯度・経度で観測">
+        <div class="coord-fields">
+          <label class="coord-field" for="lat-input">
+            <span class="coord-label">緯度</span>
+            <input
+              id="lat-input"
+              name="latitude"
+              type="number"
+              inputmode="decimal"
+              step="any"
+              min="-90"
+              max="90"
+              placeholder="35.6762"
+              value="35.6762"
+              required
+            >
+          </label>
+          <label class="coord-field" for="lon-input">
+            <span class="coord-label">経度</span>
+            <input
+              id="lon-input"
+              name="longitude"
+              type="number"
+              inputmode="decimal"
+              step="any"
+              min="-180"
+              max="180"
+              placeholder="139.6503"
+              value="139.6503"
+              required
+            >
+          </label>
+        </div>
+        <button type="submit" class="observe-button" id="observe-button">観測する</button>
+      </form>
+
+      <p class="form-message" id="form-message" role="alert" aria-live="assertive" hidden></p>
+    </section>
+
+    <!-- 観測ステージ（メイン主役エリア） -->
+    <main class="observation-stage surface-card" id="observation-stage" aria-live="polite" aria-atomic="true">
+      <div class="fallback-banner" id="fallback-banner" hidden>
+        <p class="fallback-text" id="fallback-text">通信できなかったため、静かな曇り空の標準テーマを表示しています。</p>
+        <button type="button" class="retry-button" id="retry-button">再観測する</button>
+      </div>
+
+      <div class="stage-meta">
+        <p class="location-line" id="location-line">TOKYO · --:-- (DAY / CLOUDY)</p>
+        <p class="location-sub" id="location-sub">東京 · 35.68°N, 139.65°E</p>
+      </div>
+
+      <div class="temperature-hero">
+        <p class="temperature-value" id="temperature-value">--.-°C</p>
+        <span class="thermal-badge" id="thermal-badge">静穏</span>
+      </div>
+
+      <dl class="metrics-row">
+        <div class="metric-item">
+          <dt class="metric-label">天気</dt>
+          <dd class="metric-value" id="weather-label">観測待機中</dd>
+        </div>
+        <span class="metric-divider" aria-hidden="true">/</span>
+        <div class="metric-item">
+          <dt class="metric-label">風速</dt>
+          <dd class="metric-value" id="wind-value">--.- km/h</dd>
+        </div>
+        <span class="metric-divider" aria-hidden="true">/</span>
+        <div class="metric-item">
+          <dt class="metric-label">雲量</dt>
+          <dd class="metric-value" id="cloud-value">--%</dd>
+        </div>
+        <span class="metric-divider" aria-hidden="true">/</span>
+        <div class="metric-item">
+          <dt class="metric-label">湿度</dt>
+          <dd class="metric-value" id="humidity-value">--%</dd>
+        </div>
+        <span class="metric-divider" aria-hidden="true">/</span>
+        <div class="metric-item">
+          <dt class="metric-label">太陽</dt>
+          <dd class="metric-value" id="daylight-label">--</dd>
+        </div>
+      </dl>
+
+      <blockquote class="mood-quote">
+        <p class="mood-text" id="mood-text">空のデータを読み込み、大気と雲を演算しています。</p>
+      </blockquote>
+    </main>
+
+    <!-- 学習・デモ用 テーマ変数・リアルタイム演算モニター -->
+    <section class="monitor-section surface-card" aria-label="CSSカスタムプロパティおよび背景演算モニター">
+      <details class="monitor-details" id="monitor-details">
+        <summary class="monitor-summary">
+          <span class="monitor-title">現在のテーマ変数・演算モニター（学習・デモ用）</span>
+          <span class="monitor-hint" id="monitor-summary-tag">cloudy / day</span>
+        </summary>
+        <div class="monitor-body">
+          <p class="monitor-api-line" id="monitor-api-line">API値: weather_code=-- / cloud_cover=-- / precip=-- / wind=--</p>
+          <p class="monitor-engine-line" id="monitor-engine-line">Renderer: 初期化中…</p>
+          <dl class="var-grid" id="var-grid">
+            <!-- script.js からライブ変数を描画 -->
+          </dl>
+        </div>
+      </details>
+    </section>
+
+    <!-- フッター -->
+    <footer class="site-footer">
+      <p class="surface-pill footer-pill">
+        <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo.com</a>
+      </p>
+    </footer>
+  </div>
+
+  <!-- インタラクティブ観測マップ（画面左下・開閉式すりガラスパネル） -->
+  <aside class="map-dock" id="map-dock" data-size="mini" aria-label="インタラクティブ観測マップ">
+    <div class="map-panel" id="map-panel" hidden>
+      <div class="map-header">
+        <div class="map-header-title">
+          <span class="map-pin-dot" aria-hidden="true"></span>
+          <h2 class="map-title">観測マップ</h2>
+        </div>
+        <div class="map-actions">
+          <button
+            type="button"
+            class="map-action-btn"
+            id="map-resize-btn"
+            aria-pressed="false"
+            aria-label="マップの表示サイズを切り替え"
+          >拡大</button>
+          <button
+            type="button"
+            class="map-action-btn map-close-btn"
+            id="map-close-btn"
+            aria-label="観測マップを閉じる"
+          >×</button>
+        </div>
+      </div>
+
+      <div class="map-readout" aria-live="polite">
+        <span class="map-coords" id="map-coords">35.68°N, 139.65°E</span>
+        <span class="map-place" id="map-place">地図上をホバーして地点を確認・クリックで移動</span>
+      </div>
+
+      <div class="map-viewport" id="map-viewport">
+        <div id="observation-map" class="leaflet-host" role="application" aria-label="世界の観測地点を選択する地図"></div>
+        <div class="map-crosshair" id="map-crosshair" hidden aria-hidden="true">
+          <span class="map-crosshair-h" id="map-crosshair-h"></span>
+          <span class="map-crosshair-v" id="map-crosshair-v"></span>
+        </div>
+        <p class="map-offline-note" id="map-offline-note" hidden>地図ライブラリを読み込めませんでした。上部の都市プリセットまたは緯度・経度から観測できます。</p>
+      </div>
+    </div>
+
+    <button
+      type="button"
+      class="map-toggle"
+      id="map-toggle"
+      aria-expanded="false"
+      aria-controls="map-panel"
+    >
+      <span class="map-toggle-icon" aria-hidden="true">⌖</span>
+      <span class="map-toggle-label" id="map-toggle-label">地図を開く</span>
+    </button>
+  </aside>
+
+  <!-- テスト・デモ用 観測シミュレーター（画面隅・折りたたみパネル） -->
+  <aside class="sim-dock" id="sim-dock" aria-label="観測シミュレーター">
+    <button
+      type="button"
+      class="sim-toggle"
+      id="sim-toggle"
+      aria-expanded="false"
+      aria-controls="sim-panel"
+    >
+      <span class="sim-indicator" id="sim-indicator" data-mode="live" aria-hidden="true"></span>
+      <span class="sim-toggle-label">観測シミュレーター</span>
+      <span class="sim-mode-tag" id="sim-mode-tag">LIVE</span>
+    </button>
+
+    <div class="sim-panel" id="sim-panel" hidden>
+      <div class="sim-header">
+        <h2 class="sim-title">全天候オーバーライド</h2>
+        <span class="sim-subtitle" id="sim-subtitle">実データを表示中</span>
+      </div>
+
+      <div class="sim-presets" id="sim-presets" role="group" aria-label="天候プリセット">
+        <button type="button" class="sim-preset-btn" data-preset="live" aria-pressed="true">LIVE（実データ）</button>
+        <button type="button" class="sim-preset-btn" data-preset="clear-day" aria-pressed="false">快晴の昼</button>
+        <button type="button" class="sim-preset-btn" data-preset="sunset-cumulus" aria-pressed="false">夕焼けの積雲</button>
+        <button type="button" class="sim-preset-btn" data-preset="heavy-storm" aria-pressed="false">土砂降り＆雷</button>
+        <button type="button" class="sim-preset-btn" data-preset="snow-night" aria-pressed="false">吹雪の夜</button>
+      </div>
+
+      <div class="sim-sliders">
+        <label class="sim-slider-row" for="sim-time">
+          <span class="sim-slider-head">
+            <span>時刻</span>
+            <output id="sim-time-out" for="sim-time">12:00</output>
+          </span>
+          <input id="sim-time" type="range" min="0" max="24" step="0.1" value="12">
+        </label>
+
+        <label class="sim-slider-row" for="sim-cloud">
+          <span class="sim-slider-head">
+            <span>雲量</span>
+            <output id="sim-cloud-out" for="sim-cloud">30%</output>
+          </span>
+          <input id="sim-cloud" type="range" min="0" max="100" step="1" value="30">
+        </label>
+
+        <label class="sim-slider-row" for="sim-rain">
+          <span class="sim-slider-head">
+            <span>雨量</span>
+            <output id="sim-rain-out" for="sim-rain">0.0 mm/h</output>
+          </span>
+          <input id="sim-rain" type="range" min="0" max="25" step="0.5" value="0">
+        </label>
+
+        <label class="sim-slider-row" for="sim-snow">
+          <span class="sim-slider-head">
+            <span>雪量</span>
+            <output id="sim-snow-out" for="sim-snow">0.0 cm/h</output>
+          </span>
+          <input id="sim-snow" type="range" min="0" max="8" step="0.1" value="0">
+        </label>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>
