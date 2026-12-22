@@ -10,11 +10,23 @@
 const OPEN_METEO_ENDPOINT = "https://api.open-meteo.com/v1/forecast";
 const BIGDATACLOUD_ENDPOINT = "https://api.bigdatacloud.net/data/reverse-geocode-client";
 const HOVER_DEBOUNCE_MS = 400;
-const CARTO_TILES = {
-  light: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-  dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-  attribution:
-    '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>'
+const MAP_TILES = {
+  primary: {
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    options: {
+      maxZoom: 16,
+      attribution:
+        'Tiles &copy; <a href="https://www.esri.com/" target="_blank" rel="noopener noreferrer">Esri</a> &mdash; Esri, DeLorme, NAVTEQ'
+    }
+  },
+  fallback: {
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    options: {
+      maxZoom: 19,
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
+    }
+  }
 };
 const CURRENT_FIELDS = [
   "temperature_2m",
@@ -33,12 +45,30 @@ const CURRENT_FIELDS = [
   "wind_direction_10m"
 ].join(",");
 
+const HOURLY_FIELDS = [
+  "temperature_2m",
+  "relative_humidity_2m",
+  "precipitation",
+  "rain",
+  "showers",
+  "snowfall",
+  "weather_code",
+  "cloud_cover",
+  "cloud_cover_low",
+  "cloud_cover_mid",
+  "cloud_cover_high",
+  "wind_speed_10m",
+  "wind_direction_10m",
+  "is_day"
+].join(",");
+
 const CITY_PRESETS = [
-  { id: "tokyo", nameJa: "東京", nameEn: "TOKYO", latitude: 35.6762, longitude: 139.6503 },
-  { id: "sapporo", nameJa: "札幌", nameEn: "SAPPORO", latitude: 43.0618, longitude: 141.3545 },
-  { id: "naha", nameJa: "那覇", nameEn: "NAHA", latitude: 26.2124, longitude: 127.6809 },
-  { id: "reykjavik", nameJa: "レイキャビク", nameEn: "REYKJAVIK", latitude: 64.1466, longitude: -21.9426 },
-  { id: "london", nameJa: "ロンドン", nameEn: "LONDON", latitude: 51.5072, longitude: -0.1276 }
+  { id: "tokyo", nameJa: "東京", nameEn: "TOKYO", hint: "基準・中緯度", latitude: 35.68, longitude: 139.65 },
+  { id: "tromso", nameJa: "トロムソ", nameEn: "TROMSO", hint: "ノルウェー・極圏（白夜と極夜）", latitude: 69.65, longitude: 18.96 },
+  { id: "reykjavik", nameJa: "レイキャビク", nameEn: "REYKJAVIK", hint: "アイスランド・高緯度の低い太陽", latitude: 64.15, longitude: -21.94 },
+  { id: "singapore", nameJa: "シンガポール", nameEn: "SINGAPORE", hint: "赤道直下・真上の太陽とスコール", latitude: 1.35, longitude: 103.82 },
+  { id: "ushuaia", nameJa: "ウシュアイア", nameEn: "USHUAIA", hint: "アルゼンチン・南半球最南端", latitude: -54.80, longitude: -68.30 },
+  { id: "cairo", nameJa: "カイロ", nameEn: "CAIRO", hint: "エジプト・乾燥と快晴の空", latitude: 30.04, longitude: 31.24 }
 ];
 
 const WMO_LABELS = {
@@ -332,7 +362,20 @@ const dom = {
   mapCrosshair: document.getElementById("map-crosshair"),
   mapCrosshairH: document.getElementById("map-crosshair-h"),
   mapCrosshairV: document.getElementById("map-crosshair-v"),
-  mapOfflineNote: document.getElementById("map-offline-note")
+  mapOfflineNote: document.getElementById("map-offline-note"),
+  soundToggle: document.getElementById("sound-toggle"),
+  soundIcon: document.getElementById("sound-icon"),
+  soundLabel: document.getElementById("sound-label"),
+  snapshotButton: document.getElementById("snapshot-button"),
+  snapshotLabel: document.getElementById("snapshot-label"),
+  theaterToggle: document.getElementById("theater-toggle"),
+  theaterRestore: document.getElementById("theater-restore"),
+  tlPlayBtn: document.getElementById("tl-play-btn"),
+  tlPlayIcon: document.getElementById("tl-play-icon"),
+  tlPlayLabel: document.getElementById("tl-play-label"),
+  tlLiveBtn: document.getElementById("tl-live-btn"),
+  tlReadout: document.getElementById("tl-readout"),
+  tlSlider: document.getElementById("tl-slider")
 };
 
 /* ============================================================================
@@ -345,6 +388,15 @@ function clamp(v, min, max) {
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
+}
+
+function lerpAngleDeg(a, b, t) {
+  const diff = ((((b - a) % 360) + 540) % 360) - 180;
+  return (a + diff * t + 360) % 360;
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
 function normalizeLatLon(lat, lon) {
@@ -478,30 +530,51 @@ function isStormWeatherCode(code) {
 }
 
 /**
- * daily.sunrise / daily.sunset と現地時刻から太陽の高度・方位角および
- * シェーダー用方向ベクトル uSunDir / uMoonDir を算出する。
+ * daily.sunrise / daily.sunset と現地時刻・緯度から太陽の高度・方位角および
+ * シェーダー用方向ベクトル uSunDir / uMoonDir を算出する（極夜・白夜にも対応）。
  */
-function computeSolarGeometry(localHours, sunriseHours, sunsetHours) {
-  const sr = Number.isFinite(sunriseHours) ? clamp(sunriseHours, 1, 11.5) : 6.0;
-  const ss = Number.isFinite(sunsetHours) ? clamp(sunsetHours, sr + 1.5, 23.5) : 18.0;
+function computeSolarGeometry(localHours, sunriseHours, sunsetHours, latitude = 35, isDayHint = null) {
+  const hasSunrise = Number.isFinite(sunriseHours);
+  const hasSunset = Number.isFinite(sunsetHours);
   const t = ((localHours % 24) + 24) % 24;
+  const absLat = clamp(Math.abs(Number.isFinite(latitude) ? latitude : 35), 0, 90);
 
-  const dayLength = Math.max(1.5, ss - sr);
-  const nightLength = Math.max(1.5, 24 - dayLength);
+  const rawDayLength = hasSunrise && hasSunset ? sunsetHours - sunriseHours : 12.0;
 
   let elevRad;
   let azimRad;
 
-  if (t >= sr && t <= ss) {
-    const p = (t - sr) / dayLength; // 0 (sunrise) -> 0.5 (noon) -> 1 (sunset)
-    const maxElev = 0.88; // 約50°（画面上空に心地よく収まる太陽軌道）
-    elevRad = Math.sin(p * Math.PI) * maxElev;
-    azimRad = (p - 0.5) * 1.16;
+  if (rawDayLength < 0.35 && isDayHint === 0) {
+    // 極夜（太陽が地平線下を薄明付近までかすめる軌道）
+    const noonDist = Math.cos(((t - 12) / 12) * Math.PI);
+    elevRad = -0.26 + (noonDist + 1) * 0.095;
+    azimRad = ((t - 12) / 12) * 0.85;
+  } else if (rawDayLength > 23.65 && isDayHint === 1) {
+    // 白夜（太陽が沈まず低く巡る軌道）
+    const noonDist = Math.cos(((t - 12) / 12) * Math.PI);
+    elevRad = 0.06 + (noonDist + 1) * 0.16;
+    azimRad = ((t - 12) / 12) * 1.15;
   } else {
-    const hoursAfterSunset = t > ss ? t - ss : t + 24 - ss;
-    const pNight = clamp(hoursAfterSunset / nightLength, 0, 1); // 0 (sunset) -> 0.5 (midnight) -> 1 (sunrise)
-    elevRad = -Math.sin(pNight * Math.PI) * 0.44;
-    azimRad = (0.5 - pNight) * 1.16;
+    const sr = hasSunrise ? clamp(sunriseHours, 0.5, 11.8) : 6.0;
+    const ss = hasSunset ? clamp(sunsetHours, sr + 0.6, 23.5) : 18.0;
+    const dayLength = Math.max(0.6, ss - sr);
+    const nightLength = Math.max(0.6, 24 - dayLength);
+
+    // 緯度と日照時間に応じて南中高度のピークを自然に調整（赤道は高く、高緯度冬は低く）
+    const latFactor = 1 - (absLat / 90) * 0.55;
+    const dayFactorScale = clamp(dayLength / 12, 0.32, 1.18);
+    const maxElev = clamp(0.94 * latFactor * dayFactorScale, 0.22, 1.12);
+
+    if (t >= sr && t <= ss) {
+      const p = (t - sr) / dayLength;
+      elevRad = Math.sin(p * Math.PI) * maxElev;
+      azimRad = (p - 0.5) * 1.16;
+    } else {
+      const hoursAfterSunset = t > ss ? t - ss : t + 24 - ss;
+      const pNight = clamp(hoursAfterSunset / nightLength, 0, 1);
+      elevRad = -Math.sin(pNight * Math.PI) * 0.44;
+      azimRad = (0.5 - pNight) * 1.16;
+    }
   }
 
   const cosEl = Math.cos(elevRad);
@@ -940,6 +1013,7 @@ class SkyRenderer {
         antialias: false,
         depth: false,
         stencil: false,
+        preserveDrawingBuffer: true,
         powerPreference: "high-performance"
       });
       if (!gl) {
@@ -1146,6 +1220,7 @@ class PrecipRenderer {
     this.nextLightningIn = 3.2;
     this.boltSegments = [];
     this.boltAlpha = 0;
+    this.onLightning = null;
 
     this.snowSprite = this.createSoftCircleSprite("255, 255, 255");
     this.dustSprite = this.createSoftCircleSprite("255, 245, 210");
@@ -1226,6 +1301,10 @@ class PrecipRenderer {
   triggerLightning() {
     this.lightningAlpha = 0.85 + Math.random() * 0.15;
     this.boltAlpha = 1.0;
+
+    if (typeof this.onLightning === "function") {
+      this.onLightning();
+    }
 
     // 上空の稲妻の枝分かれパスを生成
     const segments = [];
@@ -1433,11 +1512,12 @@ class ObservationMapController {
   constructor() {
     this.map = null;
     this.tileLayer = null;
-    this.tileTheme = null;
+    this.usingFallbackTiles = false;
     this.marker = null;
     this.isOpen = false;
     this.isWide = false;
     this.isHovering = false;
+    this.invalidateTimer = null;
     this.geocodeCache = new Map();
     this.hoverTimer = null;
     this.hoverController = null;
@@ -1450,11 +1530,14 @@ class ObservationMapController {
     };
 
     this.bindUIEvents();
-    this.initLeaflet();
 
-    // デスクトップ幅ではコンパクトなミニマップを初期展開、スマホ幅では折りたたむ
+    // デスクトップ幅では初期化前にパネルを表示して 0x0 初期化によるタイル欠けを防ぐ
     const defaultOpen = window.innerWidth >= 960;
-    this.setOpen(defaultOpen);
+    this.applyOpenDOM(defaultOpen);
+    this.initLeaflet();
+    if (defaultOpen) {
+      this.scheduleInvalidateSize();
+    }
   }
 
   bindUIEvents() {
@@ -1497,7 +1580,7 @@ class ObservationMapController {
       center: [this.pendingLocation.latitude, this.pendingLocation.longitude],
       zoom: 5,
       minZoom: 2,
-      maxZoom: 14,
+      maxZoom: 16,
       worldCopyJump: true,
       attributionControl: true,
       zoomControl: true
@@ -1519,7 +1602,7 @@ class ObservationMapController {
       keyboard: false
     }).addTo(map);
 
-    this.setTileTheme(false);
+    this.mountPrimaryTiles();
 
     map.on("mousemove", (event) => {
       this.handleMapHover(event);
@@ -1534,28 +1617,41 @@ class ObservationMapController {
     });
   }
 
-  setTileTheme(isDark) {
+  mountPrimaryTiles() {
     if (!this.map || typeof window.L === "undefined") return;
-    const nextTheme = isDark ? "dark" : "light";
-    if (this.tileTheme === nextTheme) return;
-
     const L = window.L;
-    const url = isDark ? CARTO_TILES.dark : CARTO_TILES.light;
-    const nextLayer = L.tileLayer(url, {
-      subdomains: "abcd",
-      maxZoom: 19,
-      attribution: CARTO_TILES.attribution
+    this.usingFallbackTiles = false;
+    dom.observationMap.classList.remove("is-osm-dark");
+
+    const primaryLayer = L.tileLayer(MAP_TILES.primary.url, MAP_TILES.primary.options);
+    primaryLayer.on("tileerror", () => {
+      this.switchToFallbackTiles();
     });
 
-    nextLayer.addTo(this.map);
+    primaryLayer.addTo(this.map);
     if (this.tileLayer) {
       this.map.removeLayer(this.tileLayer);
     }
-    this.tileLayer = nextLayer;
-    this.tileTheme = nextTheme;
+    this.tileLayer = primaryLayer;
   }
 
-  setOpen(open) {
+  switchToFallbackTiles() {
+    if (!this.map || typeof window.L === "undefined" || this.usingFallbackTiles) return;
+    this.usingFallbackTiles = true;
+
+    const L = window.L;
+    const fallbackLayer = L.tileLayer(MAP_TILES.fallback.url, MAP_TILES.fallback.options);
+    fallbackLayer.addTo(this.map);
+
+    if (this.tileLayer) {
+      this.map.removeLayer(this.tileLayer);
+    }
+    this.tileLayer = fallbackLayer;
+    dom.observationMap.classList.add("is-osm-dark");
+    this.scheduleInvalidateSize();
+  }
+
+  applyOpenDOM(open) {
     this.isOpen = Boolean(open);
     dom.mapPanel.hidden = !this.isOpen;
     dom.mapDock.dataset.open = String(this.isOpen);
@@ -1567,10 +1663,13 @@ class ObservationMapController {
       dom.simPanel.hidden = true;
       dom.simToggle.setAttribute("aria-expanded", "false");
     }
+  }
+
+  setOpen(open) {
+    this.applyOpenDOM(open);
 
     if (this.isOpen && this.map) {
-      this.refreshSize();
-      window.setTimeout(() => this.refreshSize(), 320);
+      this.scheduleInvalidateSize(true);
     }
   }
 
@@ -1581,14 +1680,40 @@ class ObservationMapController {
     dom.mapResizeBtn.textContent = this.isWide ? "縮小" : "拡大";
 
     if (this.map) {
-      this.refreshSize();
-      window.setTimeout(() => this.refreshSize(), 320);
+      this.scheduleInvalidateSize(false);
     }
   }
 
-  refreshSize() {
+  scheduleInvalidateSize(recenter = false) {
     if (!this.map) return;
-    this.map.invalidateSize({ animate: false });
+
+    const syncView = () => {
+      if (!this.map) return;
+      this.map.invalidateSize({ animate: false });
+      if (recenter) {
+        this.map.setView(
+          [this.pendingLocation.latitude, this.pendingLocation.longitude],
+          this.map.getZoom(),
+          { animate: false }
+        );
+      }
+    };
+
+    // 即時・次フレーム・300ms後に invalidateSize() を実行してタイル欠けを防ぐ
+    syncView();
+    window.requestAnimationFrame(syncView);
+
+    if (this.invalidateTimer !== null) {
+      window.clearTimeout(this.invalidateTimer);
+    }
+    this.invalidateTimer = window.setTimeout(() => {
+      this.invalidateTimer = null;
+      syncView();
+    }, 300);
+  }
+
+  refreshSize() {
+    this.scheduleInvalidateSize(false);
   }
 
   updateReadout(latitude, longitude, placeText) {
@@ -1773,12 +1898,307 @@ class ObservationMapController {
     if (reducedMotion || !this.isOpen) {
       this.map.setView([latitude, longitude], targetZoom, { animate: false });
     } else if (target.source === "map") {
-      this.map.panTo([latitude, longitude], { animate: true, duration: 0.45 });
+      this.map.panTo([latitude, longitude], { animate: true, duration: 0.55 });
     } else {
-      this.map.flyTo([latitude, longitude], targetZoom, { duration: 1.05 });
+      this.map.flyTo([latitude, longitude], targetZoom, { duration: 1.2 });
     }
   }
 }
+
+/* ============================================================================
+ * 自然音ジェネレーター（Web Audio API・初期OFF・晴れ/穏やか時は完全無音）
+ * ========================================================================== */
+
+class NatureSoundEngine {
+  constructor() {
+    this.enabled = false;
+    this.ctx = null;
+    this.masterGain = null;
+    this.rainGain = null;
+    this.rainHissFilter = null;
+    this.rainHissGain = null;
+    this.windGain = null;
+    this.windFilter = null;
+    this.thunderBuffer = null;
+    this.lastState = null;
+    this.thunderTimers = new Set();
+  }
+
+  initContext() {
+    if (this.ctx) return true;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return false;
+
+    const ctx = new AudioCtx();
+    const sr = ctx.sampleRate;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0, ctx.currentTime);
+    masterGain.connect(ctx.destination);
+
+    // 1. 雨音チェーン（ステレオ・ピンクノイズ → 中域ボディ＋高域シャー質感）
+    const pinkBuffer = this.createPinkNoiseBuffer(ctx, 4);
+    const rainSrc = ctx.createBufferSource();
+    rainSrc.buffer = pinkBuffer;
+    rainSrc.loop = true;
+
+    const rainBodyFilter = ctx.createBiquadFilter();
+    rainBodyFilter.type = "bandpass";
+    rainBodyFilter.frequency.setValueAtTime(1050, ctx.currentTime);
+    rainBodyFilter.Q.setValueAtTime(0.65, ctx.currentTime);
+
+    const rainBodyGain = ctx.createGain();
+    rainBodyGain.gain.setValueAtTime(0.75, ctx.currentTime);
+
+    const rainHissFilter = ctx.createBiquadFilter();
+    rainHissFilter.type = "bandpass";
+    rainHissFilter.frequency.setValueAtTime(3400, ctx.currentTime);
+    rainHissFilter.Q.setValueAtTime(0.85, ctx.currentTime);
+
+    const rainHissGain = ctx.createGain();
+    rainHissGain.gain.setValueAtTime(0.25, ctx.currentTime);
+
+    const rainGain = ctx.createGain();
+    rainGain.gain.setValueAtTime(0, ctx.currentTime);
+
+    rainSrc.connect(rainBodyFilter);
+    rainBodyFilter.connect(rainBodyGain);
+    rainBodyGain.connect(rainGain);
+
+    rainSrc.connect(rainHissFilter);
+    rainHissFilter.connect(rainHissGain);
+    rainHissGain.connect(rainGain);
+
+    rainGain.connect(masterGain);
+    rainSrc.start();
+
+    // 2. 強風音チェーン（ステレオ・ブラウンノイズ → ローパス＋緩やかなLFO揺らぎ）
+    const brownBuffer = this.createBrownNoiseBuffer(ctx, 5);
+    const windSrc = ctx.createBufferSource();
+    windSrc.buffer = brownBuffer;
+    windSrc.loop = true;
+
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = "lowpass";
+    windFilter.frequency.setValueAtTime(220, ctx.currentTime);
+    windFilter.Q.setValueAtTime(2.6, ctx.currentTime);
+
+    const windLfo = ctx.createOscillator();
+    windLfo.type = "sine";
+    windLfo.frequency.setValueAtTime(0.11, ctx.currentTime);
+    const windLfoDepth = ctx.createGain();
+    windLfoDepth.gain.setValueAtTime(95, ctx.currentTime);
+    windLfo.connect(windLfoDepth);
+    windLfoDepth.connect(windFilter.frequency);
+
+    const windGain = ctx.createGain();
+    windGain.gain.setValueAtTime(0, ctx.currentTime);
+
+    windSrc.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(masterGain);
+
+    windSrc.start();
+    windLfo.start();
+
+    // 3. 雷鳴用の共有ノイズバッファ
+    this.thunderBuffer = this.createBrownNoiseBuffer(ctx, Math.max(3, Math.ceil(3.6)));
+
+    this.ctx = ctx;
+    this.masterGain = masterGain;
+    this.rainGain = rainGain;
+    this.rainHissFilter = rainHissFilter;
+    this.rainHissGain = rainHissGain;
+    this.windGain = windGain;
+    this.windFilter = windFilter;
+    this.sampleRate = sr;
+
+    return true;
+  }
+
+  createPinkNoiseBuffer(ctx, seconds) {
+    const length = ctx.sampleRate * seconds;
+    const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045;
+        b6 = white * 0.115926;
+      }
+      // ループつなぎ目のクリックを防ぐため端をクロスフェード
+      const fadeSamples = Math.min(2048, Math.floor(length * 0.05));
+      for (let i = 0; i < fadeSamples; i++) {
+        const k = i / fadeSamples;
+        data[length - fadeSamples + i] = data[length - fadeSamples + i] * (1 - k) + data[i] * k;
+      }
+    }
+    return buffer;
+  }
+
+  createBrownNoiseBuffer(ctx, seconds) {
+    const length = ctx.sampleRate * seconds;
+    const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      let lastOut = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.02 * white) / 1.02;
+        data[i] = clamp(lastOut * 3.2, -1, 1) * 0.55;
+      }
+      const fadeSamples = Math.min(2048, Math.floor(length * 0.05));
+      for (let i = 0; i < fadeSamples; i++) {
+        const k = i / fadeSamples;
+        data[length - fadeSamples + i] = data[length - fadeSamples + i] * (1 - k) + data[i] * k;
+      }
+    }
+    return buffer;
+  }
+
+  rampParam(param, targetValue, durationSec) {
+    if (!this.ctx || !param) return;
+    const now = this.ctx.currentTime;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(targetValue, now + Math.max(0.03, durationSec));
+  }
+
+  async setEnabled(enabled) {
+    this.enabled = Boolean(enabled);
+
+    if (this.enabled) {
+      const ok = this.initContext();
+      if (!ok) {
+        this.enabled = false;
+        return false;
+      }
+      if (this.ctx.state === "suspended") {
+        try {
+          await this.ctx.resume();
+        } catch (_e) {
+          // ユーザー操作下なので通常は復帰する
+        }
+      }
+      this.rampParam(this.masterGain.gain, document.hidden ? 0 : 1.0, 0.55);
+      if (this.lastState) {
+        this.update(this.lastState, 0.55);
+      }
+    } else {
+      this.clearPendingThunder();
+      if (this.ctx && this.masterGain) {
+        this.rampParam(this.masterGain.gain, 0, 0.35);
+      }
+    }
+    return this.enabled;
+  }
+
+  setVisibilityHidden(isHidden) {
+    if (!this.ctx || !this.masterGain || !this.enabled) return;
+    if (isHidden) {
+      this.clearPendingThunder();
+      this.rampParam(this.masterGain.gain, 0, 0.25);
+    } else {
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+      this.rampParam(this.masterGain.gain, 1.0, 0.55);
+      if (this.lastState) {
+        this.update(this.lastState, 0.45);
+      }
+    }
+  }
+
+  update(engineState, rampSec = 0.55) {
+    this.lastState = {
+      rainActive: Boolean(engineState.rainActive),
+      effectiveRainMm: Number(engineState.effectiveRainMm) || 0,
+      windSpeed: Number(engineState.windSpeed) || 0
+    };
+
+    if (!this.ctx || !this.rainGain || !this.windGain) return;
+
+    // 1. 雨音（降水時のみ再生、晴れ・雪のみ時は無音）
+    if (this.lastState.rainActive) {
+      const rateNorm = clamp(this.lastState.effectiveRainMm / 16, 0, 1);
+      const targetRainGain = 0.07 + rateNorm * 0.30;
+      const hissFreq = 2600 + rateNorm * 3200;
+      const hissGain = 0.14 + rateNorm * 0.48;
+      this.rampParam(this.rainGain.gain, targetRainGain, rampSec);
+      this.rampParam(this.rainHissFilter.frequency, hissFreq, rampSec);
+      this.rampParam(this.rainHissGain.gain, hissGain, rampSec);
+    } else {
+      this.rampParam(this.rainGain.gain, 0, rampSec);
+    }
+
+    // 2. 強風音（20 km/h 以上でのみ低い風のうなりを再生、穏やか時は無音）
+    if (this.lastState.windSpeed >= 20) {
+      const windNorm = clamp((this.lastState.windSpeed - 20) / 38, 0, 1);
+      const targetWindGain = 0.04 + windNorm * 0.32;
+      const windFreq = 180 + windNorm * 240;
+      this.rampParam(this.windGain.gain, targetWindGain, rampSec);
+      this.rampParam(this.windFilter.frequency, windFreq, rampSec);
+    } else {
+      this.rampParam(this.windGain.gain, 0, rampSec);
+    }
+  }
+
+  clearPendingThunder() {
+    this.thunderTimers.forEach((id) => window.clearTimeout(id));
+    this.thunderTimers.clear();
+  }
+
+  triggerThunder() {
+    if (!this.enabled || !this.ctx || !this.masterGain || !this.thunderBuffer || document.hidden) {
+      return;
+    }
+
+    // 稲妻から少し遅れて（0.35〜1.05秒後）低い雷鳴を発生
+    const delayMs = 350 + Math.random() * 700;
+    const timerId = window.setTimeout(() => {
+      this.thunderTimers.delete(timerId);
+      if (!this.enabled || !this.ctx || document.hidden) return;
+
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.thunderBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.Q.setValueAtTime(1.4, now);
+      filter.frequency.setValueAtTime(340, now);
+      filter.frequency.exponentialRampToValueAtTime(52, now + 3.1);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.75, now + 0.08);
+      env.gain.linearRampToValueAtTime(0.32, now + 0.45);
+      env.gain.linearRampToValueAtTime(0.50, now + 0.85);
+      env.gain.linearRampToValueAtTime(0.0001, now + 3.3);
+
+      src.connect(filter);
+      filter.connect(env);
+      env.connect(this.masterGain);
+
+      src.start(now);
+      src.stop(now + 3.4);
+    }, delayMs);
+
+    this.thunderTimers.add(timerId);
+  }
+}
+
+const soundEngine = new NatureSoundEngine();
+precipRenderer.onLightning = () => {
+  soundEngine.triggerThunder();
+};
 
 let mapController = null;
 
@@ -1793,11 +2213,32 @@ let lastTarget = {
 };
 
 let liveSnapshot = null;
+let currentDisplaySnapshot = null;
+let hourlyForecast = [];
 let simState = {
   active: false,
   presetId: "live",
   snapshot: null
 };
+
+const timelapseState = {
+  active: false,
+  playing: false,
+  offsetHours: 0,
+  speedHoursPerSec: 1.5,
+  lastUiSyncMs: 0
+};
+
+const warpTransition = {
+  active: false,
+  startMs: 0,
+  durationMs: 1200,
+  from: null
+};
+
+let theaterMode = false;
+let theaterIdleTimer = null;
+let lastElapsedSec = 0;
 
 // 背景エンジン用の現在値と目標値（滑らかに補間してシーン遷移を演出）
 const targetEngine = {
@@ -1827,13 +2268,64 @@ const renderEngine = {
   moonDir: [...targetEngine.moonDir]
 };
 
+function beginWarpTransition() {
+  if (reducedMotionQuery.matches) {
+    warpTransition.active = false;
+    return;
+  }
+  warpTransition.active = true;
+  warpTransition.startMs = performance.now();
+  warpTransition.from = {
+    sunDir: [...renderEngine.sunDir],
+    moonDir: [...renderEngine.moonDir],
+    cloudCover: renderEngine.cloudCover,
+    cloudLow: renderEngine.cloudLow,
+    cloudMid: renderEngine.cloudMid,
+    cloudHigh: renderEngine.cloudHigh,
+    windVecX: renderEngine.windVecX,
+    windVecY: renderEngine.windVecY,
+    windSpeed: renderEngine.windSpeed,
+    precipDarkness: renderEngine.precipDarkness,
+    stormFactor: renderEngine.stormFactor,
+    effectiveRainMm: renderEngine.effectiveRainMm,
+    effectiveSnowCm: renderEngine.effectiveSnowCm
+  };
+}
+
 /**
  * 観測スナップショットから背景目標値とUI（テキスト＋すりガラス変数）を一括更新する。
  */
 function applyObservationSnapshot(snapshot, options = {}) {
-  const { isFallback = false, isSimulated = false, simPresetLabel = "" } = options;
+  const {
+    isFallback = false,
+    isSimulated = false,
+    isTimelapse = false,
+    timelapseOffset = 0,
+    simPresetLabel = "",
+    useWarpLerp = false
+  } = options;
 
-  const solar = computeSolarGeometry(snapshot.localHours, snapshot.sunriseHours, snapshot.sunsetHours);
+  currentDisplaySnapshot = {
+    ...snapshot,
+    isFallback,
+    isSimulated,
+    isTimelapse,
+    timelapseOffset
+  };
+
+  if (useWarpLerp) {
+    beginWarpTransition();
+  } else {
+    warpTransition.active = false;
+  }
+
+  const solar = computeSolarGeometry(
+    snapshot.localHours,
+    snapshot.sunriseHours,
+    snapshot.sunsetHours,
+    snapshot.latitude,
+    snapshot.isDayHint
+  );
   const wind = computeWindVector(snapshot.windSpeed, snapshot.windDirection);
 
   const rainSum = Math.max(0, (snapshot.rain || 0) + (snapshot.showers || 0));
@@ -1877,6 +2369,9 @@ function applyObservationSnapshot(snapshot, options = {}) {
   targetEngine.effectiveRainMm = effectiveRainMm;
   targetEngine.effectiveSnowCm = effectiveSnowCm;
   targetEngine.hasThunder = hasThunder;
+
+  // 自然音エンジンへリアルタイム連動（晴れ・穏やか時は無音）
+  soundEngine.update(targetEngine, isTimelapse ? 0.22 : 0.6);
 
   // UI視認性テーマ（太陽高度：昼／夕／夜 ＋ 荒天）
   const group = mapWeatherGroup(snapshot.weatherCode);
@@ -1922,10 +2417,6 @@ function applyObservationSnapshot(snapshot, options = {}) {
   document.body.dataset.time = solar.isDaytime ? "day" : "night";
   document.body.dataset.solarPhase = uiPhaseKey;
 
-  if (mapController) {
-    mapController.setTileTheme(uiTheme.isDark);
-  }
-
   // 観測ステージの各DOMを textContent で安全に更新
   const clockText = formatHoursToClock(snapshot.localHours);
   const phaseEn = uiPhaseKey.toUpperCase();
@@ -1945,10 +2436,14 @@ function applyObservationSnapshot(snapshot, options = {}) {
           ? typo.moodTwilight
           : typo.moodDay;
 
-  dom.locationLine.textContent = `${snapshot.nameEn} · ${clockText} (${phaseEn} / ${typo.groupLabel})`;
+  dom.locationLine.textContent = isTimelapse
+    ? `${snapshot.nameEn} · ${clockText} (+${timelapseOffset.toFixed(1)}H / ${phaseEn} / ${typo.groupLabel})`
+    : `${snapshot.nameEn} · ${clockText} (${phaseEn} / ${typo.groupLabel})`;
   dom.locationSub.textContent = isSimulated
     ? `${snapshot.nameJa}${simPresetLabel ? ` · ${simPresetLabel}` : ""}`
-    : `${snapshot.nameJa} · ${formatCoordinatePair(snapshot.latitude, snapshot.longitude)}`;
+    : isTimelapse
+      ? `${snapshot.nameJa} · ${formatCoordinatePair(snapshot.latitude, snapshot.longitude)}（+${timelapseOffset.toFixed(1)}時間後の予報）`
+      : `${snapshot.nameJa} · ${formatCoordinatePair(snapshot.latitude, snapshot.longitude)}`;
 
   dom.temperatureValue.textContent =
     typeof snapshot.temperature === "number" && Number.isFinite(snapshot.temperature)
@@ -2128,7 +2623,8 @@ async function observeLocation(target) {
   showFormMessage("");
   dom.fallbackBanner.hidden = true;
 
-  // 都市を切り替えたらLIVEモードへ復帰
+  // 都市を切り替えたらLIVEモード・タイムラプスをリセット
+  resetTimelapse(false);
   if (simState.active) {
     simState.active = false;
     simState.presetId = "live";
@@ -2148,7 +2644,9 @@ async function observeLocation(target) {
     latitude: String(safeTarget.latitude),
     longitude: String(safeTarget.longitude),
     current: CURRENT_FIELDS,
+    hourly: HOURLY_FIELDS,
     daily: "sunrise,sunset",
+    forecast_days: "2",
     timezone: "auto"
   });
   const url = `${OPEN_METEO_ENDPOINT}?${params.toString()}`;
@@ -2166,8 +2664,15 @@ async function observeLocation(target) {
 
     const cur = data.current;
     const daily = data.daily || {};
-    const sunriseIso = Array.isArray(daily.sunrise) ? daily.sunrise[0] : "";
-    const sunsetIso = Array.isArray(daily.sunset) ? daily.sunset[0] : "";
+    const sunriseIso0 = Array.isArray(daily.sunrise) ? daily.sunrise[0] : "";
+    const sunsetIso0 = Array.isArray(daily.sunset) ? daily.sunset[0] : "";
+    const sunriseIso1 = Array.isArray(daily.sunrise) && daily.sunrise[1] ? daily.sunrise[1] : sunriseIso0;
+    const sunsetIso1 = Array.isArray(daily.sunset) && daily.sunset[1] ? daily.sunset[1] : sunsetIso0;
+
+    const sunrise0 = parseIsoHours(sunriseIso0, 6.0);
+    const sunset0 = parseIsoHours(sunsetIso0, 18.0);
+    const sunrise1 = parseIsoHours(sunriseIso1, sunrise0);
+    const sunset1 = parseIsoHours(sunsetIso1, sunset0);
 
     const snapshot = {
       nameJa: lastTarget.nameJa,
@@ -2175,8 +2680,9 @@ async function observeLocation(target) {
       latitude: safeTarget.latitude,
       longitude: safeTarget.longitude,
       localHours: parseIsoHours(cur.time, 12.0),
-      sunriseHours: parseIsoHours(sunriseIso, 6.0),
-      sunsetHours: parseIsoHours(sunsetIso, 18.0),
+      sunriseHours: sunrise0,
+      sunsetHours: sunset0,
+      isDayHint: cur.is_day === 0 || cur.is_day === 1 ? cur.is_day : null,
       temperature: Number(cur.temperature_2m),
       humidity: Number(cur.relative_humidity_2m),
       weatherCode: Number(cur.weather_code),
@@ -2193,13 +2699,21 @@ async function observeLocation(target) {
     };
 
     liveSnapshot = snapshot;
+    hourlyForecast = buildHourlyTimeline(data.hourly, cur.time, snapshot, sunrise0, sunset0, sunrise1, sunset1);
+    updateTimelapseAvailability();
     syncSimulatorSliders(snapshot);
-    applyObservationSnapshot(snapshot, { isFallback: false, isSimulated: false });
+    applyObservationSnapshot(snapshot, {
+      isFallback: false,
+      isSimulated: false,
+      useWarpLerp: true
+    });
     setStatus("live", "最新データ");
   } catch (error) {
     if (error && error.name === "AbortError") {
       return;
     }
+    hourlyForecast = [];
+    updateTimelapseAvailability();
     const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
     const message = isOffline
       ? "現在オフラインのため、静かな曇り空の標準テーマを表示しています。"
@@ -2213,11 +2727,421 @@ async function observeLocation(target) {
 }
 
 /* ============================================================================
+ * 24時間タイムラプス（hourly データの構築・滑らかな補間・再生制御）
+ * ========================================================================== */
+
+function buildHourlyTimeline(hourly, currentIso, currentSnap, sr0, ss0, sr1, ss1) {
+  if (!hourly || !Array.isArray(hourly.time) || hourly.time.length === 0) {
+    return [];
+  }
+
+  const currentHourPrefix = typeof currentIso === "string" ? currentIso.slice(0, 13) : "";
+  let startIdx = hourly.time.findIndex((t) => typeof t === "string" && t.slice(0, 13) === currentHourPrefix);
+  if (startIdx < 0) {
+    startIdx = 0;
+  }
+
+  const points = [
+    {
+      ...currentSnap,
+      dayOffset: 0
+    }
+  ];
+
+  const baseDateStr = typeof hourly.time[startIdx] === "string" ? hourly.time[startIdx].slice(0, 10) : "";
+
+  for (let offset = 1; offset <= 24; offset++) {
+    const idx = Math.min(startIdx + offset, hourly.time.length - 1);
+    const iso = hourly.time[idx] || "";
+    const isNextDay = Boolean(baseDateStr && iso.slice(0, 10) !== baseDateStr);
+
+    const numAt = (arr, fallback) => {
+      if (!Array.isArray(arr)) return fallback;
+      const v = Number(arr[idx]);
+      return Number.isFinite(v) ? v : fallback;
+    };
+
+    const isDayVal = Array.isArray(hourly.is_day) ? hourly.is_day[idx] : null;
+    points.push({
+      nameJa: currentSnap.nameJa,
+      nameEn: currentSnap.nameEn,
+      latitude: currentSnap.latitude,
+      longitude: currentSnap.longitude,
+      localHours: (currentSnap.localHours + offset) % 24,
+      sunriseHours: isNextDay ? sr1 : sr0,
+      sunsetHours: isNextDay ? ss1 : ss0,
+      isDayHint: isDayVal === 0 || isDayVal === 1 ? isDayVal : null,
+      temperature: numAt(hourly.temperature_2m, currentSnap.temperature),
+      humidity: numAt(hourly.relative_humidity_2m, currentSnap.humidity),
+      weatherCode: numAt(hourly.weather_code, currentSnap.weatherCode),
+      cloudCover: numAt(hourly.cloud_cover, currentSnap.cloudCover),
+      cloudLow: numAt(hourly.cloud_cover_low, currentSnap.cloudLow),
+      cloudMid: numAt(hourly.cloud_cover_mid, currentSnap.cloudMid),
+      cloudHigh: numAt(hourly.cloud_cover_high, currentSnap.cloudHigh),
+      rain: numAt(hourly.rain, 0),
+      showers: numAt(hourly.showers, 0),
+      snowfall: numAt(hourly.snowfall, 0),
+      precipitation: numAt(hourly.precipitation, 0),
+      windSpeed: numAt(hourly.wind_speed_10m, currentSnap.windSpeed),
+      windDirection: numAt(hourly.wind_direction_10m, currentSnap.windDirection),
+      dayOffset: isNextDay ? 1 : 0
+    });
+  }
+
+  return points;
+}
+
+function sampleHourlyAtOffset(offsetHours) {
+  if (hourlyForecast.length === 0) return liveSnapshot;
+  const clamped = clamp(offsetHours, 0, hourlyForecast.length - 1);
+  const i0 = Math.floor(clamped);
+  const i1 = Math.min(i0 + 1, hourlyForecast.length - 1);
+  const frac = clamped - i0;
+
+  const a = hourlyForecast[i0];
+  const b = hourlyForecast[i1];
+  const baseHours = liveSnapshot ? liveSnapshot.localHours : a.localHours;
+
+  return {
+    nameJa: lastTarget.nameJa,
+    nameEn: lastTarget.nameEn,
+    latitude: a.latitude,
+    longitude: a.longitude,
+    localHours: (baseHours + clamped) % 24,
+    sunriseHours: frac < 0.5 ? a.sunriseHours : b.sunriseHours,
+    sunsetHours: frac < 0.5 ? a.sunsetHours : b.sunsetHours,
+    isDayHint: frac < 0.5 ? a.isDayHint : b.isDayHint,
+    temperature: lerp(a.temperature, b.temperature, frac),
+    humidity: lerp(a.humidity, b.humidity, frac),
+    weatherCode: frac < 0.5 ? a.weatherCode : b.weatherCode,
+    cloudCover: lerp(a.cloudCover, b.cloudCover, frac),
+    cloudLow: lerp(a.cloudLow, b.cloudLow, frac),
+    cloudMid: lerp(a.cloudMid, b.cloudMid, frac),
+    cloudHigh: lerp(a.cloudHigh, b.cloudHigh, frac),
+    rain: lerp(a.rain, b.rain, frac),
+    showers: lerp(a.showers, b.showers, frac),
+    snowfall: lerp(a.snowfall, b.snowfall, frac),
+    precipitation: lerp(a.precipitation, b.precipitation, frac),
+    windSpeed: lerp(a.windSpeed, b.windSpeed, frac),
+    windDirection: lerpAngleDeg(a.windDirection, b.windDirection, frac)
+  };
+}
+
+function updateTimelapseAvailability() {
+  const ready = hourlyForecast.length > 1;
+  dom.tlPlayBtn.disabled = !ready;
+  dom.tlSlider.disabled = !ready;
+  if (!ready) {
+    dom.tlLiveBtn.disabled = true;
+    dom.tlReadout.textContent = "予報データ待機中";
+  } else if (!timelapseState.active) {
+    dom.tlLiveBtn.disabled = true;
+    const clock = liveSnapshot ? formatHoursToClock(liveSnapshot.localHours) : "--:--";
+    dom.tlReadout.textContent = `LIVE (+0.0h · ${clock})`;
+  }
+}
+
+function syncTimelapseControlsUI() {
+  dom.tlPlayBtn.setAttribute("aria-pressed", String(timelapseState.playing));
+  dom.tlPlayIcon.textContent = timelapseState.playing ? "⏸" : "▶";
+  dom.tlPlayLabel.textContent = timelapseState.playing ? "一時停止" : "24h早送り";
+  dom.tlSlider.value = timelapseState.offsetHours.toFixed(1);
+  dom.tlLiveBtn.disabled = !timelapseState.active && !simState.active;
+
+  if (!timelapseState.active) {
+    const clock = liveSnapshot ? formatHoursToClock(liveSnapshot.localHours) : "--:--";
+    dom.tlReadout.textContent = `LIVE (+0.0h · ${clock})`;
+  } else {
+    const baseHours = liveSnapshot ? liveSnapshot.localHours : 12;
+    const totalHours = baseHours + timelapseState.offsetHours;
+    const dayPrefix = totalHours >= 24 ? "翌" : "";
+    dom.tlReadout.textContent = `+${timelapseState.offsetHours.toFixed(1)}h · ${dayPrefix}${formatHoursToClock(totalHours)}`;
+  }
+}
+
+function applyTimelapseOffset(offsetHours) {
+  if (hourlyForecast.length <= 1) return;
+
+  // シミュレーター中なら解除して実予報タイムラプスへ移行
+  if (simState.active) {
+    simState.active = false;
+    simState.presetId = "live";
+    simState.snapshot = null;
+    updateSimUIState("live", "live", "実予報タイムラプス表示中");
+  }
+
+  timelapseState.offsetHours = clamp(offsetHours, 0, 24);
+  timelapseState.active = timelapseState.offsetHours > 0.01 || timelapseState.playing;
+
+  const snap = sampleHourlyAtOffset(timelapseState.offsetHours);
+  applyObservationSnapshot(snap, {
+    isFallback: false,
+    isSimulated: false,
+    isTimelapse: timelapseState.active,
+    timelapseOffset: timelapseState.offsetHours,
+    useWarpLerp: false
+  });
+  syncTimelapseControlsUI();
+
+  if (timelapseState.active) {
+    setStatus("simulated", `24h予報 · +${timelapseState.offsetHours.toFixed(1)}h`);
+  } else {
+    setStatus("live", "最新データ");
+  }
+}
+
+function resetTimelapse(restoreLive = true) {
+  timelapseState.playing = false;
+  timelapseState.active = false;
+  timelapseState.offsetHours = 0;
+
+  if (restoreLive) {
+    if (simState.active) {
+      simState.active = false;
+      simState.presetId = "live";
+      simState.snapshot = null;
+      updateSimUIState("live", "live", "実データを表示中");
+    }
+    if (liveSnapshot) {
+      const isLiveValid = Number.isFinite(liveSnapshot.temperature);
+      syncSimulatorSliders(liveSnapshot);
+      applyObservationSnapshot(liveSnapshot, {
+        isFallback: !isLiveValid,
+        isSimulated: false,
+        useWarpLerp: true
+      });
+      setStatus(isLiveValid ? "live" : "offline", isLiveValid ? "最新データ" : "オフライン表示");
+    }
+  }
+  syncTimelapseControlsUI();
+}
+
+function initTimelapseControls() {
+  dom.tlPlayBtn.addEventListener("click", () => {
+    if (hourlyForecast.length <= 1) return;
+    if (!timelapseState.playing && timelapseState.offsetHours >= 23.95) {
+      timelapseState.offsetHours = 0;
+    }
+    timelapseState.playing = !timelapseState.playing;
+    if (timelapseState.playing) {
+      timelapseState.active = true;
+      applyTimelapseOffset(timelapseState.offsetHours);
+    } else {
+      syncTimelapseControlsUI();
+    }
+  });
+
+  dom.tlSlider.addEventListener("input", () => {
+    timelapseState.playing = false;
+    applyTimelapseOffset(Number(dom.tlSlider.value));
+  });
+
+  dom.tlLiveBtn.addEventListener("click", () => {
+    resetTimelapse(true);
+  });
+}
+
+/* ============================================================================
+ * 鑑賞モード（UI全隠し）＆ 空のポストカード保存（スナップショット）
+ * ========================================================================== */
+
+function resetTheaterIdleTimer() {
+  if (theaterIdleTimer !== null) {
+    window.clearTimeout(theaterIdleTimer);
+    theaterIdleTimer = null;
+  }
+  dom.theaterRestore.classList.remove("is-idle");
+
+  if (theaterMode) {
+    theaterIdleTimer = window.setTimeout(() => {
+      theaterIdleTimer = null;
+      if (theaterMode) {
+        dom.theaterRestore.classList.add("is-idle");
+      }
+    }, 2400);
+  }
+}
+
+function setTheaterMode(enabled) {
+  theaterMode = Boolean(enabled);
+  document.body.classList.toggle("is-theater-mode", theaterMode);
+  dom.theaterToggle.setAttribute("aria-pressed", String(theaterMode));
+  resetTheaterIdleTimer();
+}
+
+function isEditableElement(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
+}
+
+function formatSnapshotTimestamp(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${y}${m}${d}-${hh}${mm}`;
+}
+
+function saveSkyPostcard() {
+  // WebGL2黒画面バグ防止: 同一ターン内で直前に1フレーム描画してから即合成する
+  const reducedMotion = reducedMotionQuery.matches;
+  precipRenderer.render(renderEngine, lastElapsedSec, 0, reducedMotion);
+  skyRenderer.render(renderEngine, lastElapsedSec, 0);
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const outW = Math.min(2560, Math.max(640, Math.round(window.innerWidth * dpr)));
+  const outH = Math.min(1600, Math.max(480, Math.round(window.innerHeight * dpr)));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  // 1. WebGL2の空・雲を合成
+  ctx.drawImage(dom.skyCanvas, 0, 0, outW, outH);
+  // 2. Canvas 2Dの雨・雪・光粒を合成
+  ctx.drawImage(dom.precipCanvas, 0, 0, outW, outH);
+
+  // 3. 左下に控えめなポストカード印字（明暗どちらの空でも読めるグラデ＋ドロップシャドウ）
+  const pad = Math.round(Math.min(outW, outH) * 0.045);
+  const vignette = ctx.createLinearGradient(0, outH * 0.62, 0, outH);
+  vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vignette.addColorStop(1, "rgba(6, 10, 20, 0.42)");
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, outH * 0.62, outW, outH * 0.38);
+
+  const snap = currentDisplaySnapshot || liveSnapshot;
+  const cityLabel = snap ? snap.nameJa : lastTarget.nameJa;
+  const coordsLabel = snap
+    ? formatCoordinatePair(snap.latitude, snap.longitude)
+    : formatCoordinatePair(lastTarget.latitude, lastTarget.longitude);
+  const clockLabel = snap ? formatHoursToClock(snap.localHours) : "--:--";
+  const tempLabel =
+    snap && typeof snap.temperature === "number" && Number.isFinite(snap.temperature)
+      ? `${snap.temperature.toFixed(1)}°C`
+      : "--.-°C";
+  const weatherJa = snap ? getWeatherLabel(snap.weatherCode) : "観測中";
+
+  const baseSize = Math.max(14, Math.round(Math.min(outW, outH) * 0.022));
+  ctx.save();
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.62)";
+  ctx.shadowBlur = Math.round(baseSize * 0.7);
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 2;
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+  ctx.font = `500 ${Math.round(baseSize * 0.78)}px "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif`;
+  ctx.fillText("Sora Mood — 空の観測窓", pad, outH - pad);
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.90)";
+  ctx.font = `500 ${Math.round(baseSize * 0.88)}px ui-monospace, Consolas, monospace`;
+  ctx.fillText(`${coordsLabel}  ·  ${clockLabel}`, pad, outH - pad - Math.round(baseSize * 1.25));
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `600 ${Math.round(baseSize * 1.38)}px "Hiragino Sans", "Yu Gothic", sans-serif`;
+  ctx.fillText(`${cityLabel}   ${tempLabel} · ${weatherJa}`, pad, outH - pad - Math.round(baseSize * 2.55));
+  ctx.restore();
+
+  const filename = `sora-mood-${formatSnapshotTimestamp(new Date())}.png`;
+  const triggerDownload = (href, revokeAfter) => {
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    if (revokeAfter) {
+      window.setTimeout(() => URL.revokeObjectURL(href), 2000);
+    }
+  };
+
+  if (typeof canvas.toBlob === "function") {
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      triggerDownload(URL.createObjectURL(blob), true);
+    }, "image/png");
+  } else {
+    triggerDownload(canvas.toDataURL("image/png"), false);
+  }
+
+  dom.snapshotLabel.textContent = "保存しました";
+  window.setTimeout(() => {
+    dom.snapshotLabel.textContent = "空を保存";
+  }, 1600);
+}
+
+function initHeaderToolbar() {
+  dom.soundToggle.addEventListener("click", async () => {
+    const nextEnabled = !soundEngine.enabled;
+    const isNowOn = await soundEngine.setEnabled(nextEnabled);
+    dom.soundToggle.setAttribute("aria-pressed", String(isNowOn));
+    dom.soundIcon.textContent = isNowOn ? "🔊" : "🔇";
+    dom.soundLabel.textContent = isNowOn ? "音 ON" : "音 OFF";
+  });
+
+  dom.snapshotButton.addEventListener("click", () => {
+    saveSkyPostcard();
+  });
+
+  dom.theaterToggle.addEventListener("click", () => {
+    setTheaterMode(!theaterMode);
+  });
+
+  dom.theaterRestore.addEventListener("click", () => {
+    setTheaterMode(false);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "Escape" && theaterMode) {
+      setTheaterMode(false);
+      return;
+    }
+    if ((event.key === "h" || event.key === "H") && !isEditableElement(document.activeElement)) {
+      event.preventDefault();
+      setTheaterMode(!theaterMode);
+    }
+  });
+
+  ["mousemove", "pointerdown", "touchstart"].forEach((evtName) => {
+    window.addEventListener(
+      evtName,
+      () => {
+        if (theaterMode) {
+          resetTheaterIdleTimer();
+        }
+      },
+      { passive: true }
+    );
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    const hidden = document.hidden;
+    soundEngine.setVisibilityHidden(hidden);
+    if (hidden && timelapseState.playing) {
+      timelapseState.playing = false;
+      syncTimelapseControlsUI();
+    }
+  });
+}
+
+/* ============================================================================
  * 観測シミュレーター（プリセット ＋ リアルタイムスライダー）
  * ========================================================================== */
 
 function activateSimPreset(presetId) {
   dom.fallbackBanner.hidden = true;
+  if (timelapseState.active || timelapseState.playing) {
+    resetTimelapse(false);
+  }
 
   if (presetId === "live") {
     simState.active = false;
@@ -2250,6 +3174,7 @@ function activateSimPreset(presetId) {
   simState.snapshot = snapshot;
 
   updateSimUIState("sim", presetId, `プリセット: ${preset.label}`);
+  syncTimelapseControlsUI();
   syncSimulatorSliders(snapshot);
   applyObservationSnapshot(snapshot, {
     isFallback: false,
@@ -2261,6 +3186,9 @@ function activateSimPreset(presetId) {
 
 function handleSimSliderInput() {
   dom.fallbackBanner.hidden = true;
+  if (timelapseState.active || timelapseState.playing) {
+    resetTimelapse(false);
+  }
 
   const hours = Number(dom.simTime.value);
   const cloud = Number(dom.simCloud.value);
@@ -2330,6 +3258,7 @@ function handleSimSliderInput() {
   simState.snapshot = snapshot;
 
   updateSimUIState("sim", "custom", "スライダーで手動調整中");
+  syncTimelapseControlsUI();
   applyObservationSnapshot(snapshot, {
     isFallback: false,
     isSimulated: true,
@@ -2351,6 +3280,7 @@ function initPresetButtons() {
     button.className = "preset-button";
     button.dataset.cityId = city.id;
     button.setAttribute("aria-pressed", "false");
+    button.title = `${city.nameJa}（${city.hint}）`;
     button.textContent = city.nameJa;
 
     button.addEventListener("click", () => {
@@ -2480,30 +3410,79 @@ function startRenderLoop() {
     const dtSec = Math.min((nowMs - prevMs) / 1000, 0.05);
     prevMs = nowMs;
     const elapsedSec = (nowMs - startMs) / 1000;
+    lastElapsedSec = elapsedSec;
     const reducedMotion = reducedMotionQuery.matches;
 
-    // 目標パラメータへ滑らかに補間（スライダー操作時はより機敏に追従）
-    const smoothRate = simState.presetId === "custom" ? 14 : 4.2;
-    const alpha = reducedMotion ? 1 : 1 - Math.exp(-smoothRate * dtSec);
-
-    for (let i = 0; i < 3; i++) {
-      renderEngine.sunDir[i] = lerp(renderEngine.sunDir[i], targetEngine.sunDir[i], alpha);
-      renderEngine.moonDir[i] = lerp(renderEngine.moonDir[i], targetEngine.moonDir[i], alpha);
+    // 24hタイムラプス再生の進行（1.5時間/秒、+24h到達で自動停止）
+    if (timelapseState.playing && hourlyForecast.length > 1) {
+      const nextOffset = timelapseState.offsetHours + dtSec * timelapseState.speedHoursPerSec;
+      if (nextOffset >= 24) {
+        timelapseState.playing = false;
+        applyTimelapseOffset(24);
+      } else {
+        timelapseState.offsetHours = nextOffset;
+        if (nowMs - timelapseState.lastUiSyncMs >= 55) {
+          timelapseState.lastUiSyncMs = nowMs;
+          applyTimelapseOffset(nextOffset);
+        }
+      }
     }
-    renderEngine.cloudCover = lerp(renderEngine.cloudCover, targetEngine.cloudCover, alpha);
-    renderEngine.cloudLow = lerp(renderEngine.cloudLow, targetEngine.cloudLow, alpha);
-    renderEngine.cloudMid = lerp(renderEngine.cloudMid, targetEngine.cloudMid, alpha);
-    renderEngine.cloudHigh = lerp(renderEngine.cloudHigh, targetEngine.cloudHigh, alpha);
-    renderEngine.windVecX = lerp(renderEngine.windVecX, targetEngine.windVecX, alpha);
-    renderEngine.windVecY = lerp(renderEngine.windVecY, targetEngine.windVecY, alpha);
+
+    // 都市ワープ時は1.2秒の滑らかなイージング補間、通常操作時は指数補間
+    if (warpTransition.active && warpTransition.from && !reducedMotion) {
+      const progress = clamp((nowMs - warpTransition.startMs) / warpTransition.durationMs, 0, 1);
+      const eased = easeInOutCubic(progress);
+      const from = warpTransition.from;
+
+      for (let i = 0; i < 3; i++) {
+        renderEngine.sunDir[i] = lerp(from.sunDir[i], targetEngine.sunDir[i], eased);
+        renderEngine.moonDir[i] = lerp(from.moonDir[i], targetEngine.moonDir[i], eased);
+      }
+      // 補間後の太陽方向ベクトルを再正規化
+      const sLen = Math.hypot(renderEngine.sunDir[0], renderEngine.sunDir[1], renderEngine.sunDir[2]) || 1;
+      renderEngine.sunDir[0] /= sLen;
+      renderEngine.sunDir[1] /= sLen;
+      renderEngine.sunDir[2] /= sLen;
+
+      renderEngine.cloudCover = lerp(from.cloudCover, targetEngine.cloudCover, eased);
+      renderEngine.cloudLow = lerp(from.cloudLow, targetEngine.cloudLow, eased);
+      renderEngine.cloudMid = lerp(from.cloudMid, targetEngine.cloudMid, eased);
+      renderEngine.cloudHigh = lerp(from.cloudHigh, targetEngine.cloudHigh, eased);
+      renderEngine.windVecX = lerp(from.windVecX, targetEngine.windVecX, eased);
+      renderEngine.windVecY = lerp(from.windVecY, targetEngine.windVecY, eased);
+      renderEngine.windSpeed = lerp(from.windSpeed, targetEngine.windSpeed, eased);
+      renderEngine.precipDarkness = lerp(from.precipDarkness, targetEngine.precipDarkness, eased);
+      renderEngine.stormFactor = lerp(from.stormFactor, targetEngine.stormFactor, eased);
+      renderEngine.effectiveRainMm = lerp(from.effectiveRainMm, targetEngine.effectiveRainMm, eased);
+      renderEngine.effectiveSnowCm = lerp(from.effectiveSnowCm, targetEngine.effectiveSnowCm, eased);
+
+      if (progress >= 1) {
+        warpTransition.active = false;
+      }
+    } else {
+      const smoothRate = simState.presetId === "custom" || timelapseState.active ? 14 : 4.2;
+      const alpha = reducedMotion ? 1 : 1 - Math.exp(-smoothRate * dtSec);
+
+      for (let i = 0; i < 3; i++) {
+        renderEngine.sunDir[i] = lerp(renderEngine.sunDir[i], targetEngine.sunDir[i], alpha);
+        renderEngine.moonDir[i] = lerp(renderEngine.moonDir[i], targetEngine.moonDir[i], alpha);
+      }
+      renderEngine.cloudCover = lerp(renderEngine.cloudCover, targetEngine.cloudCover, alpha);
+      renderEngine.cloudLow = lerp(renderEngine.cloudLow, targetEngine.cloudLow, alpha);
+      renderEngine.cloudMid = lerp(renderEngine.cloudMid, targetEngine.cloudMid, alpha);
+      renderEngine.cloudHigh = lerp(renderEngine.cloudHigh, targetEngine.cloudHigh, alpha);
+      renderEngine.windVecX = lerp(renderEngine.windVecX, targetEngine.windVecX, alpha);
+      renderEngine.windVecY = lerp(renderEngine.windVecY, targetEngine.windVecY, alpha);
+      renderEngine.windSpeed = lerp(renderEngine.windSpeed, targetEngine.windSpeed, alpha);
+      renderEngine.precipDarkness = lerp(renderEngine.precipDarkness, targetEngine.precipDarkness, alpha);
+      renderEngine.stormFactor = lerp(renderEngine.stormFactor, targetEngine.stormFactor, alpha);
+      renderEngine.effectiveRainMm = lerp(renderEngine.effectiveRainMm, targetEngine.effectiveRainMm, alpha);
+      renderEngine.effectiveSnowCm = lerp(renderEngine.effectiveSnowCm, targetEngine.effectiveSnowCm, alpha);
+    }
+
     renderEngine.windFlowRad = targetEngine.windFlowRad;
-    renderEngine.windSpeed = lerp(renderEngine.windSpeed, targetEngine.windSpeed, alpha);
-    renderEngine.precipDarkness = lerp(renderEngine.precipDarkness, targetEngine.precipDarkness, alpha);
-    renderEngine.stormFactor = lerp(renderEngine.stormFactor, targetEngine.stormFactor, alpha);
     renderEngine.rainActive = targetEngine.rainActive;
     renderEngine.snowActive = targetEngine.snowActive;
-    renderEngine.effectiveRainMm = lerp(renderEngine.effectiveRainMm, targetEngine.effectiveRainMm, alpha);
-    renderEngine.effectiveSnowCm = lerp(renderEngine.effectiveSnowCm, targetEngine.effectiveSnowCm, alpha);
     renderEngine.hasThunder = targetEngine.hasThunder;
 
     // 降水・雷・光粒を描画し、雷フラッシュ強度を空シェーダーへ渡す
@@ -2521,6 +3500,8 @@ function startRenderLoop() {
 
 function init() {
   initPresetButtons();
+  initHeaderToolbar();
+  initTimelapseControls();
   initSimulatorControls();
   mapController = new ObservationMapController();
 

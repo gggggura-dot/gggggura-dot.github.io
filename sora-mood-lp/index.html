@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="description" content="Open-Meteoの実データから太陽・雲・雨・雪・風をWebGL2とCanvas 2Dでリアルタイム演算する観測LP。">
   <title>Sora Mood — 空の観測窓</title>
   <link
@@ -33,9 +34,49 @@
         <span class="brand-sep" aria-hidden="true">·</span>
         <h1 class="brand-ja">空の観測窓</h1>
       </div>
-      <div class="status-badge" id="status-badge" data-state="loading" role="status" aria-live="polite">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="status-text">観測中…</span>
+
+      <div class="header-actions">
+        <div class="toolbar-group" role="group" aria-label="表示と音声の操作">
+          <button
+            type="button"
+            class="tool-button"
+            id="sound-toggle"
+            aria-pressed="false"
+            aria-label="自然音の再生を切り替え"
+            title="雨・強風・雷の自然音（初期OFF）"
+          >
+            <span class="tool-icon" id="sound-icon" aria-hidden="true">🔇</span>
+            <span class="tool-label" id="sound-label">音 OFF</span>
+          </button>
+
+          <button
+            type="button"
+            class="tool-button"
+            id="snapshot-button"
+            aria-label="いまの空をPNGポストカードとして保存"
+            title="いまの空をPNG画像で保存"
+          >
+            <span class="tool-icon" aria-hidden="true">📷</span>
+            <span class="tool-label" id="snapshot-label">空を保存</span>
+          </button>
+
+          <button
+            type="button"
+            class="tool-button"
+            id="theater-toggle"
+            aria-pressed="false"
+            aria-label="UIを隠して空だけを鑑賞（Hキー）"
+            title="鑑賞モード切替（Hキー）"
+          >
+            <span class="tool-icon" aria-hidden="true">⤢</span>
+            <span class="tool-label">UIを隠す</span>
+          </button>
+        </div>
+
+        <div class="status-badge" id="status-badge" data-state="loading" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-text">観測中…</span>
+        </div>
       </div>
     </header>
 
@@ -139,6 +180,41 @@
       </blockquote>
     </main>
 
+    <!-- 24時間タイムラプス（この先の空を早送り） -->
+    <section class="timelapse-bar surface-card" id="timelapse-bar" aria-label="24時間タイムラプス">
+      <div class="timelapse-head">
+        <div class="timelapse-controls">
+          <button
+            type="button"
+            class="tl-play-btn"
+            id="tl-play-btn"
+            aria-pressed="false"
+            aria-label="24時間タイムラプスを再生または一時停止"
+          >
+            <span id="tl-play-icon" aria-hidden="true">▶</span>
+            <span id="tl-play-label">24h早送り</span>
+          </button>
+          <button type="button" class="tl-live-btn" id="tl-live-btn" disabled>LIVEに戻る</button>
+        </div>
+        <output class="tl-readout" id="tl-readout" for="tl-slider">LIVE (+0.0h)</output>
+      </div>
+
+      <div class="timelapse-track">
+        <span class="tl-bound" aria-hidden="true">現在</span>
+        <input
+          type="range"
+          id="tl-slider"
+          class="tl-slider"
+          min="0"
+          max="24"
+          step="0.1"
+          value="0"
+          aria-label="現在時刻から24時間後までの時間オフセット"
+        >
+        <span class="tl-bound" aria-hidden="true">+24h</span>
+      </div>
+    </section>
+
     <!-- 学習・デモ用 テーマ変数・リアルタイム演算モニター -->
     <section class="monitor-section surface-card" aria-label="CSSカスタムプロパティおよび背景演算モニター">
       <details class="monitor-details" id="monitor-details">
@@ -163,6 +239,18 @@
       </p>
     </footer>
   </div>
+
+  <!-- 鑑賞モード（UI全隠し）時の復帰ボタン -->
+  <button
+    type="button"
+    class="theater-restore"
+    id="theater-restore"
+    aria-label="UIを再表示する（HまたはEscキー）"
+    title="UIを再表示（H / Esc）"
+  >
+    <span aria-hidden="true">⤡</span>
+    <span>UIを表示</span>
+  </button>
 
   <!-- インタラクティブ観測マップ（画面左下・開閉式すりガラスパネル） -->
   <aside class="map-dock" id="map-dock" data-size="mini" aria-label="インタラクティブ観測マップ">
