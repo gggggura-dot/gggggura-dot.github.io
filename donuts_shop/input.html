@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>入力画面</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Federo&family=Forum&family=Shippori+Mincho&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/jquery.bxslider.css" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="css/style.css" />
+    <link rel="stylesheet" href="css/hamburgers.css">
+    <link rel="shortcut icon" href="favicon.png" type="image/x-icon">
+    <link rel="apple-touch-icon" href="touch-icon.png" sizes="192x192">
+
+  </head>
+  <body>
+    <header>
+      <h1><a href="index.html">Felica<span>Donut&Salad</span></a></h1>
+
+      <nav class="pc-nav">
+        <ul>
+          <li><a href="index.html#news">NEWS</a></li>
+          <li><a href="index.html#about">ABOUT</a></li>
+          <li><a href="index.html#item">ITEM</a></li>
+          <li><a href="index.html#access">ACCESS</a></li>
+          <li><a href="#"><i class="fa-brands fa-facebook"></i></a></li>
+          <li><a href="#"><i class="fa-brands fa-instagram"></i></a></li>
+        </ul>
+      </nav>
+          <button class="hamburger hamburger--spring" type="button" id="ham-btn">
+  <span class="hamburger-box">
+    <span class="hamburger-inner"></span>
+  </span>
+</button> 
+
+    </header>
+
+      <nav id="sp-nav">
+        <ul>
+          <li><a href="index.html#news">NEWS</a></li>
+          <li><a href="index.html#about">ABOUT</a></li>
+          <li><a href="index.html#item">ITEM</a></li>
+          <li><a href="index.html#access">ACCESS</a></li>
+          <li><a href="#"><i class="fa-brands fa-facebook"></i></a></li>
+          <li><a href="#"><i class="fa-brands fa-instagram"></i></a></li>
+        </ul>
+      </nav>
+
+    <main>
+      <section class="page_section" id="form">
+        <h2 data-ja="お問い合わせ">FORM</h2>
+
+        <form action="https://docs.google.com/forms/u/0/d/e/1FAIpQLSf3ooO5tiuQnq8NU4mnwfk8p_jEMwbonrGx9ogfcXn72K1FIw/formResponse" method="post" id="g-form">
+          <dl>
+            <dt>お名前</dt>
+            <dd><input type="text" required name="entry.763867226" placeholder="あなたのお名前" autocomplete="name" class="textbox-3"></dd>
+          </dl>
+          <dl>
+            <dt>メールアドレス</dt>
+            <dd><input type="email" id="" required name="entry.1357281897" placeholder="あなたのメールアドレス" autocomplete="email" class="textbox-3"></dd>
+          </dl>
+
+          <dl>
+            <dt>カテゴリ</dt>
+            <dd>
+              <fieldset class="radio-3">
+                <label>
+                  <input type="radio"required name="entry.643802263" value="商品について">商品について
+                </label>
+                <label>
+                  <input type="radio"required name="entry.643802263" value="採用について">採用について
+                </label>
+                <label>
+                  <input type="radio"required name="entry.643802263" value="その他">その他
+                </label>
+              </fieldset>
+            </dd>
+          </dl>
+
+          <dl>
+            <dt>お問い合わせ項目</dt>
+            <dd><textarea name="entry.565709823" id="" placeholder="" class="textbox-3" rows="8"></textarea></dd>
+            <button type="submit" class="button-33">確認</button>
+          </dl>
+        </form>
+      </section>
+
+    </main>
+
+    <ul class="shop_list">
+      <li>
+        <a href="">
+          <p>Alexander</p>
+        </a>
+      </li>
+      <li>
+        <a href="">
+          <p>Amber Hour</p>
+        </a>
+      </li>
+      <li>
+        <a href="">
+          <p>アウクセシア</p>
+        </a>
+      </li>
+      <li>
+        <a href="">
+          <p>Canvas&Cork</p>
+        </a>
+      </li>
+      <li>
+        <a href="">
+          <p>Grain&Green</p>
+        </a>
+      </li>
+      <li>
+        <a href="">
+          <p>Boulangerie  Patisserie</p>
+        </a>
+      </li>
+      <li><a href="#"><img src="img/shop-1.jpg" alt=""><p>Alexander</p></a></li>
+      <li><a href="#"><img src="img/shop-2.jpg" alt=""><p>Amber Hour</p></a></li>
+      <li><a href="#"><img src="img/shop-3.jpg" alt=""><p>アウクセシア</p></a></li>
+      <li><a href="#"><img src="img/shop-4.jpg" alt=""><p>Canvas&Cork</p></a></li>
+      <li><a href="#"><img src="img/shop-5.jpg" alt=""><p>Grain&Green</p></a></li>
+      <li><a href="#"><img src="img/shop-6.jpg" alt=""><p>Boulangerie Patisserie</p></a></li>
+    </ul>
+
+    <footer>
+      <div class="footer-logo">Felica Donut&Salad</div>
+      <p>&copy;<span id="this-year"></span></p>
+    </footer>
+    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+    <script>
+
+    
+        // 西暦
+      const today = new Date().getFullYear();
+      console.log(today);
+
+      if(today >= 2027){
+        $("#this-year").text("2026 -"+today);
+      }else{
+        $("#this-year").text(today);
+      }
+
+      // ハンバーガーボタン
+
+      $("#ham-btn").on("click",function(){
+        $(this).toggleClass("is-active");
+        $("#sp-nav").fadeToggle(200);
+      });
+    
+      $("#sp-nav a").on("click",function(){
+        $("#ham-btn").removeClass("is-active");
+        $("#sp-nav").fadeToggle(200);
+      })
+
+      // 画面遷移
+      $('#g-form').submit(function (event) {
+const formData = $('#g-form').serialize();
+$.ajax({
+  url: "https://docs.google.com/forms/u/0/d/e/1FAIpQLSf3ooO5tiuQnq8NU4mnwfk8p_jEMwbonrGx9ogfcXn72K1FIw/formResponse",
+  data: formData,
+  type: "POST",
+  dataType: "xml",
+  statusCode: {
+    0: function(){
+      window.location.href = "thanks.html";
+      },
+    200: function(){
+     //失敗したときの処理
+      }
+    }
+  });
+//googleformへのページ遷移をキャンセル
+event.preventDefault();
+});
+
+    </script>
+  </body>
+</html>

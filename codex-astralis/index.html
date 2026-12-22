@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090a0f">
+  <meta name="description" content="現在地の星空から直接星に触れ、星名と神話・史料の双方から辿れるデジタル星辰写本 Codex Astralis。">
+  <title>Codex Astralis — 宵空の星辰写本</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./script.js" defer></script>
+</head>
+<body>
+  <canvas id="skyCanvas" class="sky-canvas" aria-label="現在地の星空インタラクティブ表示"></canvas>
+
+  <div id="skyTooltip" class="sky-tooltip" role="tooltip" hidden></div>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-brand">
+      <button id="brandResetBtn" class="brand-button" type="button" title="全天表示へ戻す">
+        <span class="brand-title">Codex Astralis</span>
+        <span class="brand-sub">宵空の写本</span>
+      </button>
+    </div>
+
+    <div class="search-wrap">
+      <form id="searchForm" class="search-form" role="search">
+        <label class="sr-only" for="searchInput">星名・星座・神話・伝承で検索</label>
+        <input
+          id="searchInput"
+          name="q"
+          type="search"
+          placeholder="星名・星座・神話・伝承で検索…（例：シリウス / ティシュトリヤ / 昴 / 航海）"
+          autocomplete="off"
+          role="combobox"
+          aria-expanded="false"
+          aria-controls="searchSuggestions"
+          aria-autocomplete="list"
+        >
+        <button class="search-submit" type="submit">照会</button>
+      </form>
+      <ul id="searchSuggestions" class="search-suggestions" role="listbox" hidden></ul>
+    </div>
+
+    <div class="obs-controls" aria-label="観測条件コントロール">
+      <button id="locationBtn" class="obs-pill" type="button" title="現在地を再取得">
+        <span class="obs-dot" aria-hidden="true"></span>
+        <span id="locationLabel">東京 35.7°N</span>
+      </button>
+      <button id="timeToggleBtn" class="obs-pill obs-pill-accent" type="button" aria-pressed="false" title="現在時刻と今夜21:00を切り替え">
+        <span id="timeModeLabel">現在時刻</span>
+        <span id="clockLabel" class="obs-clock">--:--</span>
+      </button>
+      <span id="visibleCountLabel" class="obs-count" aria-live="polite">読込中…</span>
+    </div>
+  </header>
+
+  <aside id="codexDrawer" class="codex-drawer" aria-label="写本詳細ドロワー" aria-hidden="true">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <p class="drawer-eyebrow">CODEX FOLIUM</p>
+        <h1 id="drawerTitle" class="drawer-title">シリウス</h1>
+        <p id="drawerSubtitle" class="drawer-subtitle" hidden></p>
+      </div>
+      <button id="drawerCloseBtn" class="drawer-close" type="button" aria-label="写本を閉じる">
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+
+    <div id="visibilityBanner" class="visibility-banner" hidden>
+      <p id="visibilityText" class="visibility-text"></p>
+      <button id="jumpRiseBtn" class="rise-button" type="button" hidden>昇る時刻へ移動</button>
+    </div>
+
+    <div class="drawer-scroll">
+      <dl id="astroMeta" class="astro-meta" hidden></dl>
+
+      <section class="drawer-wiki" aria-label="現代天文学の要約">
+        <div class="section-bar">
+          <h2 class="section-heading">天体概要</h2>
+          <span id="apiStatus" class="status-badge" role="status">待機中</span>
+        </div>
+        <div id="wikiContent" class="wiki-content" aria-live="polite" aria-busy="false">
+          <figure id="thumbWrap" class="wiki-thumb" hidden>
+            <img id="wikiThumb" alt="">
+          </figure>
+          <p id="wikiExtract" class="wiki-extract"></p>
+          <p id="wikiAttribution" class="wiki-attribution" hidden>
+            Wikipedia REST API の要約です。記事へのリンクから出典をご確認ください。
+          </p>
+          <a id="wikiLink" class="wiki-link" target="_blank" rel="noopener noreferrer" hidden>
+            Wikipediaで原文を読む <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+      </section>
+
+      <section class="drawer-codex" aria-label="写本の記録">
+        <div class="tabs" role="tablist" aria-label="写本記録の種類">
+          <button id="sourcesTab" class="tab" type="button" role="tab" aria-selected="true" aria-controls="sourcesPanel" tabindex="0">史料・原典メモ</button>
+          <button id="glossTab" class="tab" type="button" role="tab" aria-selected="false" aria-controls="glossPanel" tabindex="-1">欄外注釈・作法</button>
+        </div>
+        <div id="sourcesPanel" class="tab-panel" role="tabpanel" aria-labelledby="sourcesTab" tabindex="0"></div>
+        <div id="glossPanel" class="tab-panel" role="tabpanel" aria-labelledby="glossTab" tabindex="0" hidden></div>
+      </section>
+    </div>
+  </aside>
+
+  <footer class="corner-footer" role="contentinfo">
+    <div class="footer-legal">
+      <p>学習・創作UIです。現実の効能・予言の的中を保証するものではありません。</p>
+      <p>
+        出典：<a href="https://www.wikipedia.org/" target="_blank" rel="noopener noreferrer">Wikipedia REST API</a>（CC BY-SA 4.0） /
+        <a href="https://github.com/astronexus/HYG-Database" target="_blank" rel="noopener noreferrer">HYG Database v4.1</a>（CC BY-SA 4.0） /
+        <a href="https://www.wikidata.org/" target="_blank" rel="noopener noreferrer">Wikidata</a>（CC0 1.0）
+      </p>
+    </div>
+    <div class="footer-actions">
+      <span class="sky-hint">ドラッグで移動 · ホイールで拡大 · 星をクリックで写本を開く</span>
+      <button id="resetViewBtn" class="reset-view-btn" type="button" hidden>全天へ戻す</button>
+    </div>
+  </footer>
+</body>
+</html>
