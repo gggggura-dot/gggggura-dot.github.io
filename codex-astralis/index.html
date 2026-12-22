@@ -24,12 +24,12 @@
 
     <div class="search-wrap">
       <form id="searchForm" class="search-form" role="search">
-        <label class="sr-only" for="searchInput">星名・星座・神話・伝承で検索</label>
+        <label class="sr-only" for="searchInput">星名・星座・神話で検索</label>
         <input
           id="searchInput"
           name="q"
           type="search"
-          placeholder="星名・星座・神話・伝承で検索…（例：シリウス / ティシュトリヤ / 昴 / 航海）"
+          placeholder="星名・星座・神話で検索（例：シリウス / イシュタル / 昴）"
           autocomplete="off"
           role="combobox"
           aria-expanded="false"
@@ -38,7 +38,13 @@
         >
         <button class="search-submit" type="submit">照会</button>
       </form>
-      <ul id="searchSuggestions" class="search-suggestions" role="listbox" hidden></ul>
+      <div id="searchSuggestions" class="search-suggestions" hidden>
+        <div id="mythChipShelf" class="myth-chip-shelf" hidden>
+          <p class="myth-chip-heading">神話・伝承から星を引く（おすすめ）</p>
+          <div id="mythChipList" class="myth-chip-list"></div>
+        </div>
+        <ul id="suggestionList" class="suggestion-list" role="listbox"></ul>
+      </div>
     </div>
 
     <div class="obs-controls" aria-label="観測条件コントロール">
@@ -46,19 +52,63 @@
         <span class="obs-dot" aria-hidden="true"></span>
         <span id="locationLabel">東京 35.7°N</span>
       </button>
-      <button id="timeToggleBtn" class="obs-pill obs-pill-accent" type="button" aria-pressed="false" title="現在時刻と今夜21:00を切り替え">
+      <button
+        id="timePanelToggleBtn"
+        class="obs-pill obs-pill-accent"
+        type="button"
+        aria-expanded="false"
+        aria-controls="timeMachinePanel"
+        title="時刻操作パネルを開く"
+      >
+        <span class="obs-time-prefix">時刻操作</span>
         <span id="timeModeLabel">現在時刻</span>
         <span id="clockLabel" class="obs-clock">--:--</span>
+        <span class="obs-caret" aria-hidden="true">▾</span>
       </button>
       <span id="visibleCountLabel" class="obs-count" aria-live="polite">読込中…</span>
     </div>
   </header>
 
-  <aside id="codexDrawer" class="codex-drawer" aria-label="写本詳細ドロワー" aria-hidden="true">
+  <section id="timeMachinePanel" class="time-panel" aria-label="時刻操作パネル" hidden>
+    <div class="time-panel-head">
+      <div class="time-readout-group">
+        <span id="timePanelDate" class="time-panel-date">----/--/-- --:--</span>
+        <span id="timePanelLst" class="time-panel-lst">LST --h --m</span>
+      </div>
+      <div class="time-panel-actions">
+        <button id="playTimelapseBtn" class="time-play-btn" type="button" aria-pressed="false">
+          <span id="playBtnIcon" aria-hidden="true">▶</span>
+          <span id="playBtnText">早送り</span>
+        </button>
+        <button id="closeTimePanelBtn" class="time-close-btn" type="button" aria-label="時刻操作パネルを閉じる">
+          <span aria-hidden="true">×</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="time-slider-row">
+      <label class="sr-only" for="timeSlider">観測時刻スライダー（0:00〜23:59）</label>
+      <span class="slider-bound" aria-hidden="true">0:00</span>
+      <input id="timeSlider" class="time-slider" type="range" min="0" max="1439" step="1" value="1260">
+      <span class="slider-bound" aria-hidden="true">23:59</span>
+    </div>
+
+    <div class="time-presets" role="group" aria-label="時刻・季節プリセット">
+      <button type="button" class="time-chip" data-time-preset="now" aria-pressed="true">現在時刻</button>
+      <button type="button" class="time-chip" data-time-preset="tonight21" aria-pressed="false">今夜 21:00</button>
+      <span class="time-divider" aria-hidden="true"></span>
+      <button type="button" class="time-chip" data-time-preset="spring" aria-pressed="false">春分 3/20</button>
+      <button type="button" class="time-chip" data-time-preset="summer" aria-pressed="false">夏至 6/21</button>
+      <button type="button" class="time-chip" data-time-preset="autumn" aria-pressed="false">秋分 9/22</button>
+      <button type="button" class="time-chip" data-time-preset="winter" aria-pressed="false">冬至 12/21</button>
+    </div>
+  </section>
+
+  <aside id="codexDrawer" class="codex-drawer" aria-label="写本詳細ドロワー" aria-hidden="true" inert>
     <div class="drawer-header">
       <div class="drawer-title-group">
         <p class="drawer-eyebrow">CODEX FOLIUM</p>
-        <h1 id="drawerTitle" class="drawer-title">シリウス</h1>
+        <h1 id="drawerTitle" class="drawer-title"></h1>
         <p id="drawerSubtitle" class="drawer-subtitle" hidden></p>
       </div>
       <button id="drawerCloseBtn" class="drawer-close" type="button" aria-label="写本を閉じる">
@@ -81,7 +131,7 @@
         </div>
         <div id="wikiContent" class="wiki-content" aria-live="polite" aria-busy="false">
           <figure id="thumbWrap" class="wiki-thumb" hidden>
-            <img id="wikiThumb" alt="">
+            <img id="wikiThumb" alt="" hidden>
           </figure>
           <p id="wikiExtract" class="wiki-extract"></p>
           <p id="wikiAttribution" class="wiki-attribution" hidden>

@@ -14,6 +14,14 @@ const DEFAULT_LOCATION = { lat: 35.6762, lon: 139.6503, name: "東京" };
 const HOVER_RADIUS_PX = 18;
 const MAX_SUGGESTIONS = 10;
 const SOLAR_IDS = new Set(["sun", "moon", "mercury", "venus", "mars", "jupiter", "saturn"]);
+const TIMELAPSE_MS_PER_SEC = 45 * 60 * 1000; // 45 simulated minutes per real second
+const RECOMMENDED_MYTH_CHIPS = ["ソティス", "イシュタル", "昴", "ティシュトリヤ", "ベヘニアン"];
+const SEASON_PRESETS = {
+  spring: { month: 2, day: 20, label: "春分 21:00" },
+  summer: { month: 5, day: 21, label: "夏至 21:00" },
+  autumn: { month: 8, day: 22, label: "秋分 21:00" },
+  winter: { month: 11, day: 21, label: "冬至 21:00" }
+};
 
 const FALLBACK_BASE = [
   {
@@ -392,6 +400,44 @@ function formatClock(date) {
   return `${m}/${d} ${hh}:${mm}`;
 }
 
+function formatFullDateTime(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${y}/${m}/${d} ${hh}:${mm}`;
+}
+
+/**
+ * Determines whether a star is circumpolar (never sets below horizon)
+ * for the observer's latitude, with a 5° safety margin to prevent polar dropouts.
+ */
+function isCircumpolarForLat(decDeg, latDeg) {
+  if (typeof decDeg !== "number" || !Number.isFinite(decDeg)) return false;
+  const threshold = 90 - Math.abs(latDeg) - 5;
+  return latDeg >= 0 ? decDeg >= threshold : decDeg <= -threshold;
+}
+
+/**
+ * Computes which RA chunks (0..chunkCount-1, covering 0..24h) intersect the visible sky.
+ * Circumpolar bands are always kept loaded across all RA chunks so the northern/southern
+ * polar sky never has gaps at any hour.
+ */
+function getRequiredRaChunks(lstHours, latDeg, chunkCount = 8) {
+  const required = new Set();
+  const hoursPerChunk = 24 / chunkCount;
+  // Visible hemisphere spans LST +/- 6h around celestial equator, wider at higher declinations
+  for (let i = 0; i < chunkCount; i++) {
+    const centerRa = (i + 0.5) * hoursPerChunk;
+    const diff = Math.abs(((centerRa - lstHours + 36) % 24) - 12);
+    if (diff <= 7.5 || Math.abs(latDeg) >= 20) {
+      required.add(i);
+    }
+  }
+  return Array.from(required);
+}
+
 /* ==========================================================================
  * 2. Application State & DOM References
  * ========================================================================== */
@@ -403,13 +449,26 @@ const brandResetBtn = document.querySelector("#brandResetBtn");
 const searchForm = document.querySelector("#searchForm");
 const searchInput = document.querySelector("#searchInput");
 const searchSuggestions = document.querySelector("#searchSuggestions");
+const mythChipShelf = document.querySelector("#mythChipShelf");
+const mythChipList = document.querySelector("#mythChipList");
+const suggestionList = document.querySelector("#suggestionList");
 const locationBtn = document.querySelector("#locationBtn");
 const locationLabel = document.querySelector("#locationLabel");
-const timeToggleBtn = document.querySelector("#timeToggleBtn");
+const timePanelToggleBtn = document.querySelector("#timePanelToggleBtn");
 const timeModeLabel = document.querySelector("#timeModeLabel");
 const clockLabel = document.querySelector("#clockLabel");
 const visibleCountLabel = document.querySelector("#visibleCountLabel");
 const resetViewBtn = document.querySelector("#resetViewBtn");
+
+const timeMachinePanel = document.querySelector("#timeMachinePanel");
+const timePanelDate = document.querySelector("#timePanelDate");
+const timePanelLst = document.querySelector("#timePanelLst");
+const playTimelapseBtn = document.querySelector("#playTimelapseBtn");
+const playBtnIcon = document.querySelector("#playBtnIcon");
+const playBtnText = document.querySelector("#playBtnText");
+const closeTimePanelBtn = document.querySelector("#closeTimePanelBtn");
+const timeSlider = document.querySelector("#timeSlider");
+const timePresetButtons = Array.from(document.querySelectorAll(".time-chip"));
 
 const codexDrawer = document.querySelector("#codexDrawer");
 const drawerTitle = document.querySelector("#drawerTitle");
@@ -441,14 +500,24 @@ let visibleStars = []; // ONLY Alt > 0 stars with projected screen coordinates
 let horizonMap = new Map(); // id -> { alt, az, ra, dec, mag }
 
 let observer = { ...DEFAULT_LOCATION };
-let timeMode = "now"; // "now" | "tonight21" | "custom"
-let customDate = null;
+let timeMode = "now"; // "now" | "tonight21" | "spring" | "summer" | "autumn" | "winter" | "custom"
+let simulatedDate = new Date();
+let isTimelapsePlaying = false;
+let lastFrameTimestamp = null;
+let pendingSkyRecompute = false;
+
+// Optional RA chunk loader cache (when data/generated/sky_XX.json chunks are present)
+let chunkedModeAvailable = false;
+let cachedTraditionsMap = {};
+let cachedLoreMap = {};
+const loadedRaChunks = new Set();
+const inflightRaChunks = new Set();
 
 let selectedStar = null;
 let hoveredStar = null;
 let pendingRiseDate = null;
 
-// Canvas viewport & pan/zoom state
+// Canvas viewport & pan/zoom/pinch state
 let viewWidth = window.innerWidth;
 let viewHeight = window.innerHeight;
 let dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -461,6 +530,12 @@ let dragStartX = 0;
 let dragStartY = 0;
 let panStartX = 0;
 let panStartY = 0;
+const activePointers = new Map();
+let pinchStartDist = 0;
+let pinchStartScale = 1;
+let pinchStartCenter = null;
+let pinchStartPanX = 0;
+let pinchStartPanY = 0;
 
 // Search state
 let currentSuggestions = [];
@@ -477,36 +552,141 @@ let animFrameId = null;
  * ========================================================================== */
 
 function getObservationDate() {
-  if (timeMode === "custom" && customDate instanceof Date) {
-    return customDate;
+  if (timeMode === "now" && !isTimelapsePlaying) {
+    return new Date();
   }
-  const now = new Date();
-  if (timeMode === "tonight21") {
-    const tonight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 21, 0, 0, 0);
-    return tonight;
-  }
-  return now;
+  return simulatedDate;
 }
 
-function updateObsHeaderUI() {
+function getTimeModeDisplayLabel() {
+  if (isTimelapsePlaying) return "早送り中";
+  if (timeMode === "now") return "現在時刻";
+  if (timeMode === "tonight21") return "今夜 21:00";
+  if (SEASON_PRESETS[timeMode]) return SEASON_PRESETS[timeMode].label;
+  return "指定時刻";
+}
+
+function syncTimeMachineUI() {
+  const obsDate = getObservationDate();
+  const lst = computeLSTHours(obsDate, observer.lon);
+
   const latDir = observer.lat >= 0 ? "N" : "S";
   locationLabel.textContent = `${observer.name} ${Math.abs(observer.lat).toFixed(1)}°${latDir}`;
 
-  const obsDate = getObservationDate();
   clockLabel.textContent = formatClock(obsDate);
+  timeModeLabel.textContent = getTimeModeDisplayLabel();
+  timePanelToggleBtn.classList.toggle("is-shifted", timeMode !== "now" || isTimelapsePlaying);
 
-  if (timeMode === "now") {
-    timeModeLabel.textContent = "現在時刻";
-    timeToggleBtn.setAttribute("aria-pressed", "false");
-  } else if (timeMode === "tonight21") {
-    timeModeLabel.textContent = "今夜21:00";
-    timeToggleBtn.setAttribute("aria-pressed", "true");
-  } else {
-    timeModeLabel.textContent = "指定時刻";
-    timeToggleBtn.setAttribute("aria-pressed", "true");
+  timePanelDate.textContent = formatFullDateTime(obsDate);
+  timePanelLst.textContent = `LST ${formatRA(lst)}`;
+
+  const minuteOfDay = obsDate.getHours() * 60 + obsDate.getMinutes();
+  if (document.activeElement !== timeSlider) {
+    timeSlider.value = String(minuteOfDay);
+  }
+
+  playTimelapseBtn.setAttribute("aria-pressed", String(isTimelapsePlaying));
+  playBtnIcon.textContent = isTimelapsePlaying ? "⏸" : "▶";
+  playBtnText.textContent = isTimelapsePlaying ? "停止" : "早送り";
+
+  for (const btn of timePresetButtons) {
+    const preset = btn.dataset.timePreset;
+    btn.setAttribute("aria-pressed", String(!isTimelapsePlaying && timeMode === preset));
   }
 
   visibleCountLabel.textContent = `可視 ${visibleStars.length} / ${allStars.length}`;
+}
+
+function setTimePanelOpen(open) {
+  timeMachinePanel.hidden = !open;
+  timePanelToggleBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    syncTimeMachineUI();
+  }
+}
+
+function stopTimelapse() {
+  if (!isTimelapsePlaying) return;
+  isTimelapsePlaying = false;
+  lastFrameTimestamp = null;
+  syncTimeMachineUI();
+}
+
+function startTimelapse() {
+  if (timeMode === "now") {
+    simulatedDate = new Date();
+    timeMode = "custom";
+  }
+  isTimelapsePlaying = true;
+  lastFrameTimestamp = null;
+  syncTimeMachineUI();
+  if (!animFrameId) {
+    startRenderLoop();
+  }
+}
+
+function applyTimePreset(preset) {
+  stopTimelapse();
+  const now = new Date();
+  if (preset === "now") {
+    timeMode = "now";
+    simulatedDate = now;
+  } else if (preset === "tonight21") {
+    timeMode = "tonight21";
+    simulatedDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 21, 0, 0, 0);
+  } else if (SEASON_PRESETS[preset]) {
+    const s = SEASON_PRESETS[preset];
+    timeMode = preset;
+    simulatedDate = new Date(now.getFullYear(), s.month, s.day, 21, 0, 0, 0);
+  }
+  recomputeVisibleSky();
+  requestRedraw();
+}
+
+function scheduleSkyRecompute() {
+  if (pendingSkyRecompute) return;
+  pendingSkyRecompute = true;
+  window.requestAnimationFrame(() => {
+    pendingSkyRecompute = false;
+    recomputeVisibleSky();
+    requestRedraw();
+  });
+}
+
+/**
+ * Ensures any dynamically chunked RA sky bands are loaded for the current LST
+ * while preserving all circumpolar stars (dec >= 90 - |lat| - 5) at all times.
+ */
+async function ensureSkyChunksForLST(lstHours, loreMap, traditionsMap) {
+  if (!chunkedModeAvailable) return;
+  const needed = getRequiredRaChunks(lstHours, observer.lat, 8);
+  const toLoad = needed.filter((idx) => !loadedRaChunks.has(idx) && !inflightRaChunks.has(idx));
+  if (toLoad.length === 0) return;
+
+  await Promise.all(
+    toLoad.map(async (idx) => {
+      inflightRaChunks.add(idx);
+      const padded = String(idx).padStart(2, "0");
+      try {
+        const chunkData = await fetchJson(`./data/generated/sky_${padded}.json`);
+        if (Array.isArray(chunkData)) {
+          for (const raw of chunkData) {
+            if (!starsById.has(raw.id)) {
+              const norm = normalizeStarRecord(raw, loreMap, traditionsMap);
+              allStars.push(norm);
+              starsById.set(norm.id, norm);
+            }
+          }
+        }
+        loadedRaChunks.add(idx);
+      } catch {
+        // Chunk not present; single-file stars_base.json already covers full sky
+      } finally {
+        inflightRaChunks.delete(idx);
+      }
+    })
+  );
+  scheduleSkyRecompute();
 }
 
 function getDomeGeometry() {
@@ -560,12 +740,15 @@ function recomputeVisibleSky() {
     horizonMap.set(star.id, state);
 
     // Strictly exclude stars at or below the horizon from draw & hover lists
-    if (alt > 0) {
-      const pos = projectAltAz(alt, az, cx, cy, radius);
+    // (All circumpolar stars with dec >= 90 - |lat| naturally satisfy alt > 0 at every LST)
+    const isCircumpolar = !star.isSolarSystem && isCircumpolarForLat(eq.dec, observer.lat);
+    if (alt > 0 || (isCircumpolar && alt > -0.5)) {
+      const clampedAlt = Math.max(0.05, alt);
+      const pos = projectAltAz(clampedAlt, az, cx, cy, radius);
       const r = computeStarRadius(star, eq.mag);
       visibleStars.push({
         star,
-        alt,
+        alt: clampedAlt,
         az,
         mag: eq.mag,
         x: pos.x,
@@ -582,10 +765,13 @@ function recomputeVisibleSky() {
     hideTooltip();
   }
 
-  updateObsHeaderUI();
+  syncTimeMachineUI();
   if (selectedStar && codexDrawer.classList.contains("is-open")) {
     renderVisibilityBanner(selectedStar);
     renderAstroMeta(selectedStar);
+  }
+  if (chunkedModeAvailable) {
+    ensureSkyChunksForLST(lst, cachedLoreMap, cachedTraditionsMap);
   }
 }
 
@@ -796,13 +982,25 @@ function drawSky(timestampMs) {
 }
 
 function startRenderLoop() {
-  if (prefersReducedMotion) {
+  if (prefersReducedMotion && !isTimelapsePlaying) {
     drawSky(0);
     return;
   }
   function tick(ts) {
+    if (isTimelapsePlaying) {
+      if (lastFrameTimestamp !== null) {
+        const dtSec = Math.min(0.1, (ts - lastFrameTimestamp) / 1000);
+        simulatedDate = new Date(simulatedDate.getTime() + dtSec * TIMELAPSE_MS_PER_SEC);
+        recomputeVisibleSky();
+      }
+      lastFrameTimestamp = ts;
+    }
     drawSky(ts);
-    animFrameId = window.requestAnimationFrame(tick);
+    if (!prefersReducedMotion || isTimelapsePlaying) {
+      animFrameId = window.requestAnimationFrame(tick);
+    } else {
+      animFrameId = null;
+    }
   }
   if (animFrameId) {
     window.cancelAnimationFrame(animFrameId);
@@ -811,7 +1009,7 @@ function startRenderLoop() {
 }
 
 function requestRedraw() {
-  if (prefersReducedMotion) {
+  if (prefersReducedMotion && !isTimelapsePlaying) {
     drawSky(0);
   }
 }
@@ -875,7 +1073,26 @@ function hideTooltip() {
 }
 
 skyCanvas.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  skyCanvas.setPointerCapture(event.pointerId);
+
+  if (activePointers.size === 2) {
+    const pts = Array.from(activePointers.values());
+    pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+    pinchStartScale = viewScale;
+    pinchStartCenter = {
+      x: (pts[0].x + pts[1].x) * 0.5,
+      y: (pts[0].y + pts[1].y) * 0.5
+    };
+    pinchStartPanX = viewPanX;
+    pinchStartPanY = viewPanY;
+    isDragging = false;
+    dragMoved = true;
+    hideTooltip();
+    return;
+  }
+
   isDragging = true;
   dragMoved = false;
   dragStartX = event.clientX;
@@ -883,10 +1100,36 @@ skyCanvas.addEventListener("pointerdown", (event) => {
   panStartX = viewPanX;
   panStartY = viewPanY;
   skyCanvas.classList.add("is-dragging");
-  skyCanvas.setPointerCapture(event.pointerId);
 });
 
 skyCanvas.addEventListener("pointermove", (event) => {
+  if (activePointers.has(event.pointerId)) {
+    activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+
+  if (activePointers.size === 2 && pinchStartCenter) {
+    const pts = Array.from(activePointers.values());
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+    const center = {
+      x: (pts[0].x + pts[1].x) * 0.5,
+      y: (pts[0].y + pts[1].y) * 0.5
+    };
+    const nextScale = Math.max(0.85, Math.min(3.6, pinchStartScale * (dist / pinchStartDist)));
+    const ratio = nextScale / pinchStartScale;
+    const baseCx = viewWidth * 0.5 + pinchStartPanX;
+    const topInset = viewWidth <= 780 ? 112 : 76;
+    const usableH = Math.max(220, viewHeight - topInset - 56);
+    const baseCy = topInset + usableH * 0.5 + pinchStartPanY;
+
+    viewScale = nextScale;
+    viewPanX = pinchStartPanX + (center.x - pinchStartCenter.x) + (pinchStartCenter.x - baseCx) * (1 - ratio);
+    viewPanY = pinchStartPanY + (center.y - pinchStartCenter.y) + (pinchStartCenter.y - baseCy) * (1 - ratio);
+    updateProjectedPositionsOnly();
+    hideTooltip();
+    requestRedraw();
+    return;
+  }
+
   if (isDragging) {
     const dx = event.clientX - dragStartX;
     const dy = event.clientY - dragStartY;
@@ -912,17 +1155,25 @@ skyCanvas.addEventListener("pointermove", (event) => {
   requestRedraw();
 });
 
-skyCanvas.addEventListener("pointerup", (event) => {
-  if (!isDragging) return;
-  isDragging = false;
-  skyCanvas.classList.remove("is-dragging");
+function handlePointerEnd(event) {
+  const wasSingle = activePointers.size === 1;
+  activePointers.delete(event.pointerId);
   try {
     skyCanvas.releasePointerCapture(event.pointerId);
   } catch {
     // Ignore if pointer capture already released
   }
 
-  if (!dragMoved) {
+  if (activePointers.size < 2) {
+    pinchStartCenter = null;
+  }
+
+  if (!isDragging && !wasSingle) return;
+  const didDrag = dragMoved;
+  isDragging = false;
+  skyCanvas.classList.remove("is-dragging");
+
+  if (!didDrag && wasSingle && event.type === "pointerup") {
     const hit = findNearestVisibleStar(event.clientX, event.clientY);
     if (hit) {
       openStarInDrawer(hit.star, false);
@@ -930,7 +1181,10 @@ skyCanvas.addEventListener("pointerup", (event) => {
       closeDrawer();
     }
   }
-});
+}
+
+skyCanvas.addEventListener("pointerup", handlePointerEnd);
+skyCanvas.addEventListener("pointercancel", handlePointerEnd);
 
 skyCanvas.addEventListener("pointerleave", () => {
   if (!isDragging) {
@@ -1080,14 +1334,48 @@ function closeSuggestions() {
   currentSuggestions = [];
   activeSuggestionIndex = -1;
   searchSuggestions.hidden = true;
-  searchSuggestions.replaceChildren();
+  mythChipShelf.hidden = true;
+  suggestionList.replaceChildren();
   searchInput.setAttribute("aria-expanded", "false");
+}
+
+function renderMythChips() {
+  mythChipList.replaceChildren();
+  for (const keyword of RECOMMENDED_MYTH_CHIPS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "myth-chip";
+    btn.textContent = keyword;
+    btn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      searchInput.value = keyword;
+      const results = searchStarsBidirectional(keyword);
+      if (results.length === 1) {
+        closeSuggestions();
+        openStarInDrawer(results[0].star, true);
+      } else {
+        renderSuggestions(results);
+        searchInput.focus();
+      }
+    });
+    mythChipList.append(btn);
+  }
+}
+
+function showRecommendedChipsDropdown() {
+  currentSuggestions = [];
+  activeSuggestionIndex = -1;
+  suggestionList.replaceChildren();
+  mythChipShelf.hidden = false;
+  searchSuggestions.hidden = false;
+  searchInput.setAttribute("aria-expanded", "true");
 }
 
 function renderSuggestions(results) {
   currentSuggestions = results;
   activeSuggestionIndex = -1;
-  searchSuggestions.replaceChildren();
+  mythChipShelf.hidden = true;
+  suggestionList.replaceChildren();
 
   if (results.length === 0) {
     searchSuggestions.hidden = true;
@@ -1151,7 +1439,7 @@ function renderSuggestions(results) {
       openStarInDrawer(star, true);
     });
 
-    searchSuggestions.append(li);
+    suggestionList.append(li);
   });
 
   searchSuggestions.hidden = false;
@@ -1160,7 +1448,7 @@ function renderSuggestions(results) {
 
 function highlightSuggestion(index) {
   activeSuggestionIndex = index;
-  const items = searchSuggestions.querySelectorAll(".suggestion-item");
+  const items = suggestionList.querySelectorAll(".suggestion-item");
   items.forEach((el, i) => {
     el.setAttribute("aria-selected", String(i === activeSuggestionIndex));
     if (i === activeSuggestionIndex) {
@@ -1181,6 +1469,7 @@ function setWikiStatus(label, state) {
 
 function clearWikiMedia() {
   thumbWrap.hidden = true;
+  wikiThumb.hidden = true;
   wikiThumb.removeAttribute("src");
   wikiThumb.alt = "";
   wikiLink.hidden = true;
@@ -1410,6 +1699,7 @@ function applyWikiData(data, fallbackTitle) {
   if (thumbUrl.startsWith("https://")) {
     wikiThumb.src = thumbUrl;
     wikiThumb.alt = `${drawerTitle.textContent}の画像`;
+    wikiThumb.hidden = false;
     thumbWrap.hidden = false;
   }
 
@@ -1496,13 +1786,23 @@ function setActiveTab(tab) {
 }
 
 function openDrawer() {
+  codexDrawer.inert = false;
+  codexDrawer.removeAttribute("inert");
   codexDrawer.classList.add("is-open");
   codexDrawer.setAttribute("aria-hidden", "false");
+  document.body.classList.add("is-drawer-open");
+  setTimePanelOpen(false);
 }
 
 function closeDrawer() {
+  if (codexDrawer.contains(document.activeElement) && typeof document.activeElement.blur === "function") {
+    document.activeElement.blur();
+  }
   codexDrawer.classList.remove("is-open");
   codexDrawer.setAttribute("aria-hidden", "true");
+  codexDrawer.inert = true;
+  codexDrawer.setAttribute("inert", "");
+  document.body.classList.remove("is-drawer-open");
   selectedStar = null;
   requestRedraw();
 }
@@ -1551,16 +1851,29 @@ function openUnrecordedQueryInDrawer(query) {
  * 8. UI Event Bindings (Search, Time Toggle, Geolocation, Drawer Tabs)
  * ========================================================================== */
 
+searchInput.addEventListener("focus", () => {
+  const q = searchInput.value.trim();
+  if (!q) {
+    showRecommendedChipsDropdown();
+  } else {
+    renderSuggestions(searchStarsBidirectional(q));
+  }
+});
+
 searchInput.addEventListener("input", () => {
   const q = searchInput.value.trim();
   if (!q) {
-    closeSuggestions();
+    showRecommendedChipsDropdown();
     return;
   }
   renderSuggestions(searchStarsBidirectional(q));
 });
 
 searchInput.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeSuggestions();
+    return;
+  }
   if (searchSuggestions.hidden || currentSuggestions.length === 0) return;
   if (event.key === "ArrowDown") {
     event.preventDefault();
@@ -1575,8 +1888,6 @@ searchInput.addEventListener("keydown", (event) => {
     searchInput.value = chosen.label;
     closeSuggestions();
     openStarInDrawer(chosen, true);
-  } else if (event.key === "Escape") {
-    closeSuggestions();
   }
 });
 
@@ -1598,11 +1909,28 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest(".search-wrap")) {
     closeSuggestions();
   }
+  if (
+    !timeMachinePanel.hidden &&
+    !event.target.closest("#timeMachinePanel") &&
+    !event.target.closest("#timePanelToggleBtn")
+  ) {
+    setTimePanelOpen(false);
+  }
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && codexDrawer.classList.contains("is-open")) {
-    closeDrawer();
+  if (event.key === "Escape") {
+    if (!timeMachinePanel.hidden) {
+      setTimePanelOpen(false);
+    } else if (codexDrawer.classList.contains("is-open")) {
+      closeDrawer();
+    }
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && isTimelapsePlaying) {
+    stopTimelapse();
   }
 });
 
@@ -1611,26 +1939,48 @@ drawerCloseBtn.addEventListener("click", closeDrawer);
 brandResetBtn.addEventListener("click", () => {
   resetSkyView();
   closeDrawer();
+  setTimePanelOpen(false);
 });
 
 resetViewBtn.addEventListener("click", resetSkyView);
 
-timeToggleBtn.addEventListener("click", () => {
-  if (timeMode === "now") {
-    timeMode = "tonight21";
-    customDate = null;
-  } else {
-    timeMode = "now";
-    customDate = null;
-  }
-  recomputeVisibleSky();
-  requestRedraw();
+timePanelToggleBtn.addEventListener("click", () => {
+  setTimePanelOpen(timeMachinePanel.hidden);
 });
+
+closeTimePanelBtn.addEventListener("click", () => {
+  setTimePanelOpen(false);
+});
+
+playTimelapseBtn.addEventListener("click", () => {
+  if (isTimelapsePlaying) {
+    stopTimelapse();
+  } else {
+    startTimelapse();
+  }
+});
+
+timeSlider.addEventListener("input", () => {
+  stopTimelapse();
+  const minutes = Number(timeSlider.value);
+  const base = new Date(getObservationDate().getTime());
+  base.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+  simulatedDate = base;
+  timeMode = "custom";
+  scheduleSkyRecompute();
+});
+
+for (const btn of timePresetButtons) {
+  btn.addEventListener("click", () => {
+    applyTimePreset(btn.dataset.timePreset);
+  });
+}
 
 jumpRiseBtn.addEventListener("click", () => {
   if (!pendingRiseDate || !selectedStar) return;
+  stopTimelapse();
   timeMode = "custom";
-  customDate = new Date(pendingRiseDate.getTime());
+  simulatedDate = new Date(pendingRiseDate.getTime());
   recomputeVisibleSky();
   centerViewOnStarIfVisible(selectedStar);
   requestRedraw();
@@ -1710,8 +2060,11 @@ async function init() {
     rawBase = FALLBACK_BASE;
   }
 
+  cachedTraditionsMap = traditionsMap;
+  cachedLoreMap = loreMap;
   allStars = rawBase.map((raw) => normalizeStarRecord(raw, loreMap, traditionsMap));
   starsById = new Map(allStars.map((s) => [s.id, s]));
+  renderMythChips();
 
   // Render immediately at Tokyo fallback, then attempt non-blocking Geolocation upgrade
   recomputeVisibleSky();
@@ -1720,7 +2073,7 @@ async function init() {
 
   // Refresh sky every 60s when in live "now" mode
   window.setInterval(() => {
-    if (timeMode === "now") {
+    if (timeMode === "now" && !isTimelapsePlaying) {
       recomputeVisibleSky();
       requestRedraw();
     }
